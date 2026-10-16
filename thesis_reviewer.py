@@ -248,7 +248,7 @@ class AgyClient:
 {system_prompt}
 
 [REGLAS ESTRICTAS DE SALIDA]
-1. Audita el texto proporcionado respetando los identificadores de bloque: [P{pagina}-B{bloque}].
+1. Audita el texto proporcionado respetando los identificadores de bloque: [P{{pagina}}-B{{bloque}}].
 2. Para cada problema detectado, extrae el target_id exacto (ej. P1-B0), el número de página como entero, y la quote textual idéntica a como aparece en el texto.
 3. El campo 'category' DEBE ser estrictamente "{category}".
 4. El campo 'reviewer_name' DEBE ser estrictamente "{reviewer_name}".
