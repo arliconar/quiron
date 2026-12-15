@@ -200,6 +200,20 @@ class AgyClient:
                 timeout=self.timeout_seconds,
                 check=False
             )
+            if result.returncode != 0:
+                err_msg = result.stderr.strip() or result.stdout.strip()
+                if self.model and "invalid model selection" in err_msg.lower():
+                    logger.warning("Modelo CLI '%s' no reconocido por agy. Reintentando con el modelo predeterminado...", self.model)
+                    self.model = ""
+                    fallback_cmd = [self.cli_command, "--dangerously-skip-permissions", "-p", prompt_arg]
+                    result = subprocess.run(
+                        fallback_cmd,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=self.timeout_seconds,
+                        check=False
+                    )
         except subprocess.TimeoutExpired as exc:
             logger.error("Tiempo de espera agotado al ejecutar '%s' (%ds)", self.cli_command, self.timeout_seconds)
             raise TimeoutError(f"antigravity-cli excedió el tiempo límite de {self.timeout_seconds}s") from exc
@@ -458,6 +472,10 @@ class SectionSplitter:
     """
 
     CHAPTER_RE = re.compile(r"^(?:cap[íi]tulo\s+)?(\d+)\s+([A-ZÁÉÍÓÚ].*)", re.I)
+    BOOK_SECTION_RE = re.compile(
+        r"^(?:(?:cap[íi]tulo\s+)?(?:\d+(?:\.\d+)*|[IVXLCDM]+)[\.\):\-]?\s+)(.+)$",
+        re.I,
+    )
 
     CANONICAL_SECTIONS: Dict[str, List[re.Pattern]] = {
         "Planteamiento/Objetivos": [
@@ -474,30 +492,135 @@ class SectionSplitter:
         ],
     }
 
-    def __init__(self, heading_min_size: float = 14.0, overlap_count: int = 2):
+    BOOK_CANONICAL_SECTIONS: Dict[str, List[re.Pattern]] = {
+        "Referencias": [
+            re.compile(r"^(?:referencias(?:\s+bibliogr[aá]ficas)?|bibliograf[ií]a|fuentes\s+consultadas|obras\s+citadas)\b", re.I),
+        ],
+        "Introducción/Enfoque": [
+            re.compile(r"(?:resumen|abstract|introducci[oó]n|presentaci[oó]n|prop[oó]sito|objetivos?|planteamiento|justificaci[oó]n)", re.I),
+        ],
+        "Cierre/Conclusiones": [
+            re.compile(r"(?:resultados|hallazgos|discusi[oó]n|conclusiones?|reflexiones\s+finales|consideraciones\s+finales|trabajo\s+futuro|perspectivas|recomendaciones?)", re.I),
+        ],
+        "Desarrollo/Argumentación": [
+            re.compile(r"(?:marco\s+te[oó]rico|estado\s+del\s+arte|antecedentes|fundamentos?|desarrollo|metodolog[ií]a|propuesta|an[aá]lisis|caso\s+de\s+estudio|casos\s+de\s+estudio|aplicaci[oó]n|aplicaciones|modelo|dise[ñn]o)", re.I),
+        ],
+    }
+
+    def __init__(self, heading_min_size: float = 14.0, overlap_count: int = 2, doc_type: str = "estadia"):
         self.heading_min_size = heading_min_size
         self.overlap_count = overlap_count
+        self.doc_type = doc_type
 
     def categorize_title(self, title: str) -> str:
+        if self.doc_type == "capitulo_libro":
+            for canonical, patterns in self.BOOK_CANONICAL_SECTIONS.items():
+                for pat in patterns:
+                    if pat.search(title):
+                        return canonical
+            return "Desarrollo/Argumentación"
+
         for canonical, patterns in self.CANONICAL_SECTIONS.items():
             for pat in patterns:
                 if pat.search(title):
                     return canonical
         return "Metodología"  # Los capítulos de desarrollo técnico caen naturalmente aquí
 
+    def _split_book_chapter(self, blocks: List[TextBlockMetadata], body_font_base: float) -> List[Section]:
+        """
+        Segmenta un capítulo de libro en sus apartados internos (numerados o sin numerar).
+        """
+        detected_headings: List[Tuple[int, str, str, TextBlockMetadata]] = []
+
+        for idx, block in enumerate(blocks):
+            clean = block.text.strip()
+            is_large = block.max_font_size >= self.heading_min_size
+            is_bold_title = block.is_bold and (block.max_font_size >= body_font_base * 1.05)
+            is_concise = 1 <= len(clean.split()) <= 16
+            looks_like_heading = (block.is_heading_candidate or is_large or is_bold_title) and is_concise
+
+            if not looks_like_heading:
+                continue
+
+            # Evitar falsos positivos de pies de figura/tabla
+            if re.match(r"^(?:figura|fig\.|tabla|cuadro|gr[aá]fica|ecuaci[oó]n|fuente)\s*\d*", clean, re.I):
+                continue
+
+            m_num = self.BOOK_SECTION_RE.match(clean)
+            matched_known = any(
+                pat.search(clean)
+                for patterns in self.BOOK_CANONICAL_SECTIONS.values()
+                for pat in patterns
+            )
+
+            if m_num or matched_known or (block.is_heading_candidate and len(clean.split()) <= 12):
+                title = m_num.group(1).strip() if m_num else clean
+                canonical = self.categorize_title(title)
+                detected_headings.append((idx, canonical, clean, block))
+                logger.info(
+                    "Apartado de capítulo detectado: '%s' -> %s [P%d]",
+                    clean, canonical, block.page
+                )
+
+        if not detected_headings:
+            fallback = Section(
+                canonical_name="Desarrollo/Argumentación",
+                heading_title="Capítulo Completo",
+                start_page=blocks[0].page,
+                start_y0=blocks[0].bbox[1],
+                blocks=blocks,
+            )
+            return [fallback]
+
+        sections: List[Section] = []
+        # Si hay texto introductorio antes del primer encabezado (ej. título/resumen), conservarlo
+        first_h_idx = detected_headings[0][0]
+        if first_h_idx > 0:
+            pre_blocks = blocks[:first_h_idx]
+            sections.append(Section(
+                canonical_name="Introducción/Enfoque",
+                heading_title="Encabezado / Apertura del Capítulo",
+                start_page=pre_blocks[0].page,
+                start_y0=pre_blocks[0].bbox[1],
+                blocks=pre_blocks,
+            ))
+
+        for h_idx, (start_idx, canonical_name, heading_title, heading_block) in enumerate(detected_headings):
+            end_idx = detected_headings[h_idx + 1][0] if (h_idx + 1 < len(detected_headings)) else len(blocks)
+            section_blocks = blocks[start_idx:end_idx]
+
+            overlap: List[TextBlockMetadata] = []
+            if start_idx > 0 and self.overlap_count > 0:
+                overlap_start = max(0, start_idx - self.overlap_count)
+                overlap = blocks[overlap_start:start_idx]
+
+            sections.append(Section(
+                canonical_name=canonical_name,
+                heading_title=heading_title,
+                start_page=heading_block.page,
+                start_y0=heading_block.bbox[1],
+                blocks=section_blocks,
+                overlap_blocks=overlap,
+            ))
+
+        return sections
+
     def split(
         self, blocks: List[TextBlockMetadata]
     ) -> List[Section]:
         """
-        Segmenta secuencialmente todos los capítulos del documento y asocia
+        Segmenta secuencialmente todos los capítulos o apartados del documento y asocia
         los bloques de texto correspondientes a cada uno.
-        Retorna la lista ordenada de capítulos detectados.
+        Retorna la lista ordenada de secciones detectadas.
         """
         if not blocks:
             return []
 
         body_sizes = [b.avg_font_size for b in blocks if not b.is_heading_candidate]
         body_font_base = (sum(body_sizes) / len(body_sizes)) if body_sizes else 11.0
+
+        if self.doc_type == "capitulo_libro":
+            return self._split_book_chapter(blocks, body_font_base)
 
         detected_headings: List[Tuple[int, str, str, TextBlockMetadata]] = []
         expected_next_chap = 1
@@ -861,6 +984,180 @@ class TechnicalStyleReviewer(BaseAgyReviewer):
         return comments
 
 
+class BookStructureReviewer(BaseAgyReviewer):
+    """
+    Agente Editorial 1 (Capítulo de Libro): Estructura, Enfoque y Coherencia Narrativa.
+    """
+    reviewer_name = "Revisor de Estructura y Coherencia"
+    category: ReviewCategory = "coherencia_objetivos"
+    system_prompt = (
+        "Eres un dictaminador editorial de libros académicos y científicos. Audita la apertura, "
+        "el enfoque y la coherencia estructural de un CAPÍTULO DE LIBRO. Verifica que:\n"
+        "1. El propósito o tesis central del capítulo quede claramente delimitado desde la introducción.\n"
+        "2. Exista una secuencia lógica y transiciones claras entre los apartados del capítulo.\n"
+        "3. El alcance prometido en el resumen/introducción sea consistente con el desarrollo.\n"
+        "Devuelve tus hallazgos usando el esquema JSON con category=\"coherencia_objetivos\"."
+    )
+
+    def _local_heuristic_evaluate(self, section_text: str, context_text: Optional[str] = None) -> List[ReviewComment]:
+        comments: List[ReviewComment] = []
+        rules = [
+            (
+                r"\b(en\s+este\s+cap[íi]tulo\s+se\s+hablar[aá]\s+de\s+todo|temas\s+varios|de\s+manera\s+general\s+se\s+ver[aá])\b",
+                "El propósito del capítulo se plantea de forma demasiado ambigua o amplia. "
+                "Conviene delimitar explícitamente el objetivo central, el alcance y la contribución específica del capítulo.",
+                "observacion",
+            ),
+        ]
+        for line in section_text.splitlines():
+            m_block = re.match(r"\[(P\d+-B\d+)\]\s*(.*)", line)
+            if not m_block:
+                continue
+            tid, text = m_block.group(1), m_block.group(2)
+            page_num = int(re.search(r"P(\d+)", tid).group(1))
+            for pat, exp, sev in rules:
+                m = re.search(pat, text, re.I)
+                if m:
+                    comments.append(ReviewComment(
+                        target_id=tid,
+                        page=page_num,
+                        quote=m.group(0),
+                        reviewer_name=self.reviewer_name,
+                        category=self.category,
+                        severity=sev,  # type: ignore
+                        comment=exp,
+                    ))
+        return comments
+
+
+class BookContentDepthReviewer(BaseAgyReviewer):
+    """
+    Agente Editorial 2 (Capítulo de Libro): Rigor Conceptual, Argumentación y Profundidad Teórica.
+    """
+    reviewer_name = "Revisor de Rigor y Profundidad Teórica"
+    category: ReviewCategory = "rigor_metodologico"
+    system_prompt = (
+        "Eres un árbitro académico (peer reviewer) de capítulos de libro arbitrados. "
+        "Audita el desarrollo teórico, argumentativo y metodológico del capítulo. Verifica que:\n"
+        "1. Las afirmaciones conceptuales o empíricas cuenten con sustento teórico, evidencia o citas pertinentes.\n"
+        "2. Los conceptos clave se definan con precisión y sin contradicciones internas.\n"
+        "3. Los ejemplos, casos de estudio o procedimientos descritos tengan profundidad y claridad expositiva.\n"
+        "4. No existan saltos lógicos ni generalizaciones sin respaldo.\n"
+        "Devuelve tus hallazgos usando el esquema JSON con category=\"rigor_metodologico\"."
+    )
+
+    def _local_heuristic_evaluate(self, section_text: str, context_text: Optional[str] = None) -> List[ReviewComment]:
+        comments: List[ReviewComment] = []
+        rules = [
+            (
+                r"\b(es\s+bien\s+sabido\s+que|todos\s+saben\s+que|obviamente|sin\s+lugar\s+a\s+dudas\s+es\s+el\s+mejor)\b",
+                "Afirmación categórica sin sustento bibliográfico ni evidencia argumentativa. "
+                "En un capítulo de libro académico conviene respaldar la aseveración con fuentes arbitradas o datos concretos.",
+                "observacion",
+            ),
+        ]
+        for line in section_text.splitlines():
+            m_block = re.match(r"\[(P\d+-B\d+)\]\s*(.*)", line)
+            if not m_block:
+                continue
+            tid, text = m_block.group(1), m_block.group(2)
+            page_num = int(re.search(r"P(\d+)", tid).group(1))
+            for pat, exp, sev in rules:
+                m = re.search(pat, text, re.I)
+                if m:
+                    comments.append(ReviewComment(
+                        target_id=tid,
+                        page=page_num,
+                        quote=m.group(0),
+                        reviewer_name=self.reviewer_name,
+                        category=self.category,
+                        severity=sev,  # type: ignore
+                        comment=exp,
+                    ))
+        return comments
+
+
+class BookConclusionsReviewer(BaseAgyReviewer):
+    """
+    Agente Editorial 3 (Capítulo de Libro): Síntesis, Discusión y Conclusiones.
+    """
+    reviewer_name = "Revisor de Síntesis y Conclusiones"
+    category: ReviewCategory = "validacion_resultados"
+    system_prompt = (
+        "Eres un editor científico evaluando el cierre, discusión y conclusiones de un CAPÍTULO DE LIBRO. Verifica que:\n"
+        "1. Las conclusiones sinteticen las aportaciones reales desarrolladas en el capítulo y no introduzcan afirmaciones sin soporte.\n"
+        "2. La discusión contraste los hallazgos o argumentos con la literatura previa pertinente.\n"
+        "3. Se identifiquen claramente implicaciones, limitaciones o líneas futuras de estudio.\n"
+        "Devuelve tus hallazgos usando el esquema JSON con category=\"validacion_resultados\"."
+    )
+
+    def _local_heuristic_evaluate(self, section_text: str, context_text: Optional[str] = None) -> List[ReviewComment]:
+        comments: List[ReviewComment] = []
+        rules = [
+            (
+                r"\b(los\s+resultados\s+fueron\s+excelentes|funciona\s+perfectamente|demuestra\s+definitivamente)\b",
+                "Valoración cualitativa excesivamente categórica. Conviene matizar el alcance y respaldarlo con evidencia o argumentos específicos del capítulo.",
+                "observacion",
+            ),
+        ]
+        for line in section_text.splitlines():
+            m_block = re.match(r"\[(P\d+-B\d+)\]\s*(.*)", line)
+            if not m_block:
+                continue
+            tid, text = m_block.group(1), m_block.group(2)
+            page_num = int(re.search(r"P(\d+)", tid).group(1))
+            for pat, exp, sev in rules:
+                m = re.search(pat, text, re.I)
+                if m:
+                    comments.append(ReviewComment(
+                        target_id=tid,
+                        page=page_num,
+                        quote=m.group(0),
+                        reviewer_name=self.reviewer_name,
+                        category=self.category,
+                        severity=sev,  # type: ignore
+                        comment=exp,
+                    ))
+        return comments
+
+
+class BookEditorialStyleReviewer(BaseAgyReviewer):
+    """
+    Agente Editorial 4 (Capítulo de Libro): Estilo Editorial, Citación y Formalismo.
+    """
+    reviewer_name = "Revisor de Estilo Editorial y Citación"
+    category: ReviewCategory = "formalismo_tecnico"
+    system_prompt = (
+        "Eres un editor de estilo para publicaciones y capítulos de libro académicos. Verifica que:\n"
+        "1. El registro sea formal, claro, impersonal y consistente a lo largo del capítulo.\n"
+        "2. Las siglas y acrónimos se definan en su primera aparición.\n"
+        "3. Toda figura, tabla o cuadro esté numerado y referenciado explícitamente en el texto.\n"
+        "4. Las unidades, notaciones y formato de citas en texto sean consistentes.\n"
+        "Devuelve tus hallazgos usando el esquema JSON con category=\"formalismo_tecnico\"."
+    )
+
+    def _local_heuristic_evaluate(self, section_text: str, context_text: Optional[str] = None) -> List[ReviewComment]:
+        comments: List[ReviewComment] = []
+        for line in section_text.splitlines():
+            m_block = re.match(r"\[(P\d+-B\d+)\]\s*(.*)", line)
+            if not m_block:
+                continue
+            tid, text = m_block.group(1), m_block.group(2)
+            page_num = int(re.search(r"P(\d+)", tid).group(1))
+
+            if re.search(r"\b(?:en|la|esta)\s+figura\b", text, re.I) and not re.search(r"\bfigura\s+\d+", text, re.I):
+                comments.append(ReviewComment(
+                    target_id=tid,
+                    page=page_num,
+                    quote="figura",
+                    reviewer_name=self.reviewer_name,
+                    category=self.category,
+                    severity="observacion",
+                    comment="Referencia ambigua a ilustración. Toda figura debe numerarse y citarse explícitamente (ej. 'Figura 1' o 'Figura 3.2').",
+                ))
+        return comments
+
+
 def mock_agent_review(
     methodology_section: Section,
     objectives_context: Section,
@@ -895,8 +1192,10 @@ class PdfAnnotator:
         "formalismo_tecnico": (1.0, 0.85, 0.0),     # Amarillo
     }
 
-    def __init__(self, metadata_index: Dict[str, Dict[str, Any]]):
+    def __init__(self, metadata_index: Dict[str, Dict[str, Any]], comment_author: str = "Quirón", subject_prefix: str = "Metodología"):
         self.metadata_index = metadata_index
+        self.comment_author = (comment_author or "").strip()
+        self.subject_prefix = subject_prefix
 
     def annotate(
         self,
@@ -961,8 +1260,8 @@ class PdfAnnotator:
                         f"Observación:\n{comment.comment}"
                     )
                     annot.set_info(
-                        title="Quirón",
-                        subject=f"Metodología: {comment.reviewer_name}",
+                        title=self.comment_author,
+                        subject=f"{self.subject_prefix}: {comment.reviewer_name}",
                         content=contenido_anotacion
                     )
                     annot.update()
@@ -978,6 +1277,183 @@ class PdfAnnotator:
         return dest_path
 
 
+class DocxStructuredExtractor:
+    """
+    Extrae bloques de texto estructurados desde un documento Word (.docx),
+    detectando estilos de encabezado (Heading 1/2/3, Título 1/2/3), tamaño de fuente y negritas.
+    """
+
+    def extract(
+        self, docx_path: str | Path
+    ) -> Tuple[str, Dict[str, Dict[str, Any]], List[TextBlockMetadata]]:
+        from docx import Document
+        from docx_utils import split_docx_into_pages
+
+        src_file = Path(docx_path)
+        if not src_file.exists():
+            raise FileNotFoundError(f"Archivo DOCX no encontrado: {src_file}")
+
+        doc = Document(str(src_file))
+        _, page_paragraphs_map, _, all_paragraphs = split_docx_into_pages(doc)
+
+        labeled_lines: List[str] = []
+        metadata_index: Dict[str, Dict[str, Any]] = {}
+        all_blocks: List[TextBlockMetadata] = []
+
+        total_pages = max(page_paragraphs_map.keys()) + 1 if page_paragraphs_map else 0
+        for page_idx in range(total_pages):
+            page_num = page_idx + 1
+            p_indices = page_paragraphs_map.get(page_idx, [])
+            block_idx = 0
+
+            for para_idx in p_indices:
+                p = all_paragraphs[para_idx]
+                clean_text = re.sub(r"\s+", " ", p.text.strip())
+                if not clean_text:
+                    continue
+
+                style_name = (p.style.name or "").lower() if p.style else ""
+                is_style_heading = any(
+                    k in style_name for k in ("heading", "título", "titulo", "title")
+                )
+
+                font_sizes: List[float] = []
+                bold_runs = 0
+                total_runs = 0
+                for r in p.runs:
+                    if not r.text.strip():
+                        continue
+                    total_runs += 1
+                    if r.bold:
+                        bold_runs += 1
+                    if r.font and r.font.size:
+                        font_sizes.append(float(r.font.size.pt))
+
+                avg_size = sum(font_sizes) / len(font_sizes) if font_sizes else 11.0
+                max_size = max(font_sizes) if font_sizes else 11.0
+                is_predominantly_bold = (bold_runs / total_runs >= 0.4) if total_runs else False
+
+                if is_style_heading:
+                    max_size = max(max_size, 16.0)
+                    avg_size = max(avg_size, 15.0)
+                    is_predominantly_bold = True
+
+                is_heading = is_style_heading or (max_size >= 14.5) or (is_predominantly_bold and max_size >= 12.0)
+
+                target_id = f"P{page_num}-B{block_idx}"
+                block_meta = TextBlockMetadata(
+                    target_id=target_id,
+                    page=page_num,
+                    block_idx=block_idx,
+                    bbox=(0.0, float(para_idx), 0.0, float(para_idx)),
+                    text=clean_text,
+                    avg_font_size=round(avg_size, 2),
+                    max_font_size=round(max_size, 2),
+                    is_bold=is_predominantly_bold,
+                    is_heading_candidate=is_heading,
+                )
+
+                all_blocks.append(block_meta)
+                meta_dict = block_meta.to_dict()
+                meta_dict["para_idx"] = para_idx
+                metadata_index[target_id] = meta_dict
+                labeled_lines.append(f"[{target_id}] {clean_text}")
+                block_idx += 1
+
+        labeled_text = "\n".join(labeled_lines)
+        logger.info(
+            "Extracción DOCX finalizada: %d páginas lógicas, %d párrafos procesados.",
+            total_pages,
+            len(all_blocks),
+        )
+        return labeled_text, metadata_index, all_blocks
+
+
+class DocxAnnotator:
+    """
+    Inyecta resaltados y comentarios nativos de Word (.docx) con autor configurable
+    aplicando la paleta de colores normalizada por categoría de revisión.
+    """
+
+    def __init__(self, metadata_index: Dict[str, Dict[str, Any]], comment_author: str = "Quirón"):
+        self.metadata_index = metadata_index
+        self.comment_author = (comment_author or "").strip()
+
+    def annotate(
+        self,
+        input_docx_path: str | Path,
+        comments: List[ReviewComment],
+        output_docx_path: str | Path = "tesis_revisada_con_comentarios.docx",
+    ) -> Path:
+        from docx import Document
+        from docx.enum.text import WD_COLOR_INDEX
+        from docx_utils import get_all_docx_paragraphs, highlight_and_comment_in_paragraph
+
+        color_palette = {
+            "rigor_metodologico": WD_COLOR_INDEX.RED,
+            "coherencia_objetivos": WD_COLOR_INDEX.DARK_YELLOW,
+            "validacion_resultados": WD_COLOR_INDEX.PINK,
+            "formalismo_tecnico": WD_COLOR_INDEX.YELLOW,
+        }
+
+        src_path = Path(input_docx_path)
+        dest_path = Path(output_docx_path)
+        if not src_path.exists():
+            raise FileNotFoundError(f"Archivo DOCX original no encontrado: {src_path}")
+
+        doc = Document(str(src_path))
+        all_paragraphs = get_all_docx_paragraphs(doc)
+        applied_count = 0
+
+        for comment in comments:
+            color = color_palette.get(comment.category, WD_COLOR_INDEX.YELLOW)
+            contenido_anotacion = (
+                f"Ubicación: {comment.location_label}\n"
+                f"Revisor: {comment.reviewer_name}\n"
+                f"Severidad: {comment.severity.capitalize()}\n"
+                f"Categoría: {comment.category.replace('_', ' ').capitalize()}\n\n"
+                f"Observación:\n{comment.comment}"
+            )
+
+            applied = False
+            # Paso 1: Usar el índice exacto de párrafo del bloque referenciado
+            if comment.target_id in self.metadata_index:
+                para_idx = self.metadata_index[comment.target_id].get("para_idx")
+                if para_idx is not None and 0 <= para_idx < len(all_paragraphs):
+                    applied = highlight_and_comment_in_paragraph(
+                        doc,
+                        all_paragraphs[para_idx],
+                        target_text=comment.quote,
+                        comment_text=contenido_anotacion,
+                        author=self.comment_author,
+                        highlight_color=color,
+                        fallback_whole_paragraph=True,
+                    )
+
+            # Paso 2 (Fallback): Buscar la cita textual en todo el documento
+            if not applied and comment.quote:
+                for p in all_paragraphs:
+                    if comment.quote.lower() in p.text.lower():
+                        applied = highlight_and_comment_in_paragraph(
+                            doc,
+                            p,
+                            target_text=comment.quote,
+                            comment_text=contenido_anotacion,
+                            author=self.comment_author,
+                            highlight_color=color,
+                            fallback_whole_paragraph=False,
+                        )
+                        if applied:
+                            break
+
+            if applied:
+                applied_count += 1
+
+        doc.save(str(dest_path))
+        logger.info("DOCX anotado exportado en '%s' con %d anotaciones.", dest_path, applied_count)
+        return dest_path
+
+
 # ============================================================================
 # ORQUESTADOR DEL PIPELINE CON AGY
 # ============================================================================
@@ -986,16 +1462,33 @@ class ThesisReviewPipeline:
     """
     Orquestador integral del flujo de revisión:
     Extracción -> Segmentación Semántica -> Agentes antigravity-cli (`agy`) -> Anotación Visual
+    Soporta PDF y Word (.docx), así como reportes de estadía/tesis y capítulos de libro.
     """
 
-    def __init__(self, agy_command: str = "agy", model: str = ""):
+    def __init__(
+        self,
+        agy_command: str = "agy",
+        model: str = "",
+        doc_type: str = "estadia",
+        comment_author: str = "Quirón",
+    ):
+        self.doc_type = doc_type
+        self.comment_author = (comment_author or "").strip()
         self.agy_client = AgyClient(cli_command=agy_command, model=model)
         self.extractor = PdfStructuredExtractor()
-        self.splitter = SectionSplitter()
-        self.coherence_agent = CoherenceReviewer(agy_client=self.agy_client)
-        self.methodology_agent = MethodologyReviewer(agy_client=self.agy_client)
-        self.results_agent = ResultsReviewer(agy_client=self.agy_client)
-        self.style_agent = TechnicalStyleReviewer(agy_client=self.agy_client)
+        self.docx_extractor = DocxStructuredExtractor()
+        self.splitter = SectionSplitter(doc_type=doc_type)
+
+        if doc_type == "capitulo_libro":
+            self.coherence_agent = BookStructureReviewer(agy_client=self.agy_client)
+            self.methodology_agent = BookContentDepthReviewer(agy_client=self.agy_client)
+            self.results_agent = BookConclusionsReviewer(agy_client=self.agy_client)
+            self.style_agent = BookEditorialStyleReviewer(agy_client=self.agy_client)
+        else:
+            self.coherence_agent = CoherenceReviewer(agy_client=self.agy_client)
+            self.methodology_agent = MethodologyReviewer(agy_client=self.agy_client)
+            self.results_agent = ResultsReviewer(agy_client=self.agy_client)
+            self.style_agent = TechnicalStyleReviewer(agy_client=self.agy_client)
 
     def run(
         self,
@@ -1003,69 +1496,119 @@ class ThesisReviewPipeline:
         output_pdf: str | Path = "tesis_revisada_con_comentarios.pdf",
         skip_first_pages: int = 0
     ) -> Tuple[Path, List[ReviewComment]]:
-        logger.info(">>> Iniciando Pipeline de Auditoría de Tesis con antigravity-cli ('agy')...")
+        doc_label = "Capítulo de Libro" if self.doc_type == "capitulo_libro" else "Reporte de Estadía / Tesis"
+        logger.info(">>> Iniciando Pipeline de Auditoría (%s) con antigravity-cli ('agy')...", doc_label)
+        is_docx = str(input_pdf).lower().endswith(".docx")
 
         # 1. Extracción Estructurada de Texto
-        labeled_text, metadata_index, blocks = self.extractor.extract(input_pdf)
+        if is_docx:
+            labeled_text, metadata_index, blocks = self.docx_extractor.extract(input_pdf)
+        else:
+            labeled_text, metadata_index, blocks = self.extractor.extract(input_pdf)
 
         if skip_first_pages > 0:
-            logger.info("Omitiendo las primeras %d páginas en la revisión metodológica.", skip_first_pages)
+            logger.info("Omitiendo las primeras %d páginas en la revisión de contenido.", skip_first_pages)
             blocks = [b for b in blocks if b.page > skip_first_pages]
 
-        # 2. Segmentación Semántica Híbrida (Capítulos Reales)
+        # 2. Segmentación Semántica Híbrida
         sections = self.splitter.split(blocks)
         logger.info(
-            "Capítulos detectados: %d | Bloques de texto: %d",
+            "Secciones detectadas: %d | Bloques de texto: %d",
             len(sections), len(blocks)
         )
 
         all_comments: List[ReviewComment] = []
 
-        # Identificar secciones clave para paso contextual
-        obj_sections = [s for s in sections if s.canonical_name == "Planteamiento/Objetivos"]
-        meth_sections = [s for s in sections if s.canonical_name == "Metodología"]
-        res_sections = [s for s in sections if s.canonical_name == "Resultados/Discusión"]
+        if self.doc_type == "capitulo_libro":
+            non_ref_sections = [s for s in sections if s.canonical_name != "Referencias"]
+            intro_sections = [s for s in non_ref_sections if s.canonical_name == "Introducción/Enfoque"]
+            dev_sections = [s for s in non_ref_sections if s.canonical_name == "Desarrollo/Argumentación"]
+            close_sections = [s for s in non_ref_sections if s.canonical_name == "Cierre/Conclusiones"]
 
-        # Resumen de contexto de objetivos para los agentes posteriores
-        ctx_objs = "\n".join(s.full_text for s in obj_sections)
-        # Resumen de metodología para el agente de resultados
-        ctx_meth_summary = "\n".join(
-            f"[{s.heading_title}]\n" + "\n".join(f"[{b.target_id}] {b.text}" for b in s.blocks[:8])
-            for s in meth_sections
-        )
-        ctx_acumulado = f"{ctx_objs}\n{ctx_meth_summary}"
+            # Garantizar cobertura incluso si el capítulo no tiene encabezados explícitos
+            if not intro_sections and non_ref_sections:
+                intro_sections = [non_ref_sections[0]]
+            if not dev_sections and non_ref_sections:
+                dev_sections = non_ref_sections
+            if not close_sections and non_ref_sections:
+                close_sections = [non_ref_sections[-1]]
 
-        # 3. Auditoría por Agentes con antigravity-cli
-        # Agente 1: Coherencia y Objetivos (Capítulos de Planteamiento/Objetivos e Introducción)
-        logger.info(">>> Ejecutando Agente 1 (Coherencia y Objetivos) en capítulos pertinentes...")
-        for sec in obj_sections:
-            logger.info("Auditoría de Objetivos sobre: %s", sec.heading_title)
-            all_comments.extend(self.coherence_agent.evaluate(sec.full_text))
+            ctx_intro = "\n".join(s.full_text for s in intro_sections)
+            ctx_dev_summary = "\n".join(
+                f"[{s.heading_title}]\n" + "\n".join(f"[{b.target_id}] {b.text}" for b in s.blocks[:8])
+                for s in dev_sections
+            )
+            ctx_acumulado = f"{ctx_intro}\n{ctx_dev_summary}"
 
-        # Agente 2: Rigor Metodológico y Diseño (Capítulos técnicos, desarrollo, modelos, simulación)
-        logger.info(">>> Ejecutando Agente 2 (Rigor Metodológico y Diseño) en capítulos técnicos...")
-        for sec in meth_sections:
-            logger.info("Auditoría Metodológica sobre: %s", sec.heading_title)
-            all_comments.extend(self.methodology_agent.evaluate(sec.context_text, context_text=ctx_objs))
+            logger.info(">>> Ejecutando Revisor 1 (Estructura y Coherencia del Capítulo)...")
+            for sec in intro_sections:
+                logger.info("Auditoría de Estructura sobre: %s", sec.heading_title)
+                all_comments.extend(self.coherence_agent.evaluate(sec.full_text))
 
-        # Agente 3: Validación de Resultados y Conclusiones
-        logger.info(">>> Ejecutando Agente 3 (Validación de Resultados) en capítulos de pruebas y conclusiones...")
-        for sec in res_sections:
-            logger.info("Auditoría de Resultados sobre: %s", sec.heading_title)
-            all_comments.extend(self.results_agent.evaluate(sec.context_text, context_text=ctx_acumulado))
+            logger.info(">>> Ejecutando Revisor 2 (Rigor y Profundidad Teórica)...")
+            for sec in dev_sections:
+                logger.info("Auditoría de Profundidad sobre: %s", sec.heading_title)
+                all_comments.extend(self.methodology_agent.evaluate(sec.context_text, context_text=ctx_intro))
 
-        # Agente 4: Formalismo Técnico y Estilo (sobre todos los capítulos)
-        logger.info(">>> Ejecutando Agente 4 (Formalismo Técnico y Estilo) en todos los capítulos...")
-        for sec in sections:
-            logger.info("Auditoría de Estilo sobre: %s", sec.heading_title)
-            all_comments.extend(self.style_agent.evaluate(sec.full_text))
+            logger.info(">>> Ejecutando Revisor 3 (Síntesis y Conclusiones)...")
+            for sec in close_sections:
+                logger.info("Auditoría de Conclusiones sobre: %s", sec.heading_title)
+                all_comments.extend(self.results_agent.evaluate(sec.context_text, context_text=ctx_acumulado))
+
+            logger.info(">>> Ejecutando Revisor 4 (Estilo Editorial y Citación)...")
+            for sec in non_ref_sections:
+                logger.info("Auditoría Editorial sobre: %s", sec.heading_title)
+                all_comments.extend(self.style_agent.evaluate(sec.full_text))
+        else:
+            # Identificar secciones clave para paso contextual
+            obj_sections = [s for s in sections if s.canonical_name == "Planteamiento/Objetivos"]
+            meth_sections = [s for s in sections if s.canonical_name == "Metodología"]
+            res_sections = [s for s in sections if s.canonical_name == "Resultados/Discusión"]
+
+            # Resumen de contexto de objetivos para los agentes posteriores
+            ctx_objs = "\n".join(s.full_text for s in obj_sections)
+            # Resumen de metodología para el agente de resultados
+            ctx_meth_summary = "\n".join(
+                f"[{s.heading_title}]\n" + "\n".join(f"[{b.target_id}] {b.text}" for b in s.blocks[:8])
+                for s in meth_sections
+            )
+            ctx_acumulado = f"{ctx_objs}\n{ctx_meth_summary}"
+
+            # 3. Auditoría por Agentes con antigravity-cli
+            # Agente 1: Coherencia y Objetivos (Capítulos de Planteamiento/Objetivos e Introducción)
+            logger.info(">>> Ejecutando Agente 1 (Coherencia y Objetivos) en capítulos pertinentes...")
+            for sec in obj_sections:
+                logger.info("Auditoría de Objetivos sobre: %s", sec.heading_title)
+                all_comments.extend(self.coherence_agent.evaluate(sec.full_text))
+
+            # Agente 2: Rigor Metodológico y Diseño (Capítulos técnicos, desarrollo, modelos, simulación)
+            logger.info(">>> Ejecutando Agente 2 (Rigor Metodológico y Diseño) en capítulos técnicos...")
+            for sec in meth_sections:
+                logger.info("Auditoría Metodológica sobre: %s", sec.heading_title)
+                all_comments.extend(self.methodology_agent.evaluate(sec.context_text, context_text=ctx_objs))
+
+            # Agente 3: Validación de Resultados y Conclusiones
+            logger.info(">>> Ejecutando Agente 3 (Validación de Resultados) en capítulos de pruebas y conclusiones...")
+            for sec in res_sections:
+                logger.info("Auditoría de Resultados sobre: %s", sec.heading_title)
+                all_comments.extend(self.results_agent.evaluate(sec.context_text, context_text=ctx_acumulado))
+
+            # Agente 4: Formalismo Técnico y Estilo (sobre todos los capítulos)
+            logger.info(">>> Ejecutando Agente 4 (Formalismo Técnico y Estilo) en todos los capítulos...")
+            for sec in sections:
+                logger.info("Auditoría de Estilo sobre: %s", sec.heading_title)
+                all_comments.extend(self.style_agent.evaluate(sec.full_text))
 
         logger.info("Auditoría finalizada. Total de observaciones detectadas: %d", len(all_comments))
         for idx, h in enumerate(all_comments, 1):
             logger.info("  [%02d] %s | %s (%s): %s", idx, h.location_label, h.reviewer_name, h.severity.upper(), h.comment[:80] + "..." if len(h.comment) > 80 else h.comment)
 
-        # 4. Inyección Visual de Anotaciones en el PDF
-        annotator = PdfAnnotator(metadata_index=metadata_index)
+        # 4. Inyección Visual de Anotaciones en el PDF o DOCX
+        subject_prefix = "Revisión Editorial" if self.doc_type == "capitulo_libro" else "Metodología"
+        if is_docx:
+            annotator = DocxAnnotator(metadata_index=metadata_index, comment_author=self.comment_author)
+        else:
+            annotator = PdfAnnotator(metadata_index=metadata_index, comment_author=self.comment_author, subject_prefix=subject_prefix)
         final_pdf_path = annotator.annotate(input_pdf, all_comments, output_pdf)
 
         logger.info(">>> Flujo completado exitosamente.")

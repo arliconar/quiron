@@ -60,27 +60,70 @@ class StdoutRedirector:
     def flush(self):
         pass
 
+DOC_TYPE_LABELS = {
+    "estadia": "Reporte de Estadía / Tesis",
+    "capitulo_libro": "Capítulo de Libro",
+}
+DOC_TYPE_FROM_LABEL = {v: k for k, v in DOC_TYPE_LABELS.items()}
+
+CLI_MODELS = [
+    "Gemini 4 Neon (Medium)",
+    "Gemini 4 Neon (Low)",
+    "Gemini 4 Neon (High)",
+    "Gemini 4 Neon (XHigh)",
+    "Gemini 4 Carbon (Low)",
+    "Gemini 4 Carbon (Medium)",
+    "Gemini 4 Carbon (High)",
+    "Gemini 4 Hydrogen (Low)",
+    "Gemini 4 Hydrogen (Medium)",
+    "Gemini 4 Hydrogen (High)",
+    "Gemini 4 Hydrogen (XHigh)",
+    "Orchestrator (Neon)",
+    "Orchestrator (Carbon)",
+    "Orchestrator (Argon)",
+    "Claude Sonnet 5.5 (Low)",
+    "Claude Sonnet 5.5 (Medium)",
+    "Claude Sonnet 5.5 (High)",
+    "Claude Opus 5.5 (Low)",
+    "Claude Opus 5.5 (Medium)",
+    "Claude Opus 5.5 (High)",
+]
+
+LEGACY_CLI_MODELS = {
+    "gemini-3.8-flash-low",
+    "gemini-3.8-flash-medium",
+    "gemini-3.8-flash-high",
+    "claude-sonnet-5-5-low",
+    "claude-opus-5-5-low",
+    "gpt-oss-120b-medium",
+}
+
 class QuironGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("Quirón - Corrector de Reportes PDF")
-        self.root.geometry("720x750")
-        self.root.minsize(680, 600)
+        self.root.title("Quirón - Corrector de Documentos Académicos (PDF / DOCX)")
+        self.root.geometry("760x860")
+        self.root.minsize(700, 720)
         self.root.resizable(True, True)
         
         self.stop_event = threading.Event()
         self.input_file = ctk.StringVar()
         self.guide_file = ctk.StringVar()
+        self.qa_guide_file = ctk.StringVar()
+        self.doc_type_label_var = ctk.StringVar(value=DOC_TYPE_LABELS["estadia"])
         self.agents_var = ctk.IntVar(value=10)
         self.overwrite_var = ctk.BooleanVar(value=False)
         self.do_spelling_var = ctk.BooleanVar(value=True)
         self.do_methodology_var = ctk.BooleanVar(value=True)
         self.do_guide_var = ctk.BooleanVar(value=False)
+        self.do_editorial_qa_var = ctk.BooleanVar(value=False)
         self.mode_var = ctk.StringVar(value="cli") # 'cli' o 'api'
         self.agent_var = ctk.StringVar(value="Antigravity")
-        self.cli_model_var = ctk.StringVar(value="gemini-3.8-flash-low")
+        self.cli_model_var = ctk.StringVar(value=CLI_MODELS[0])
         self.skip_first_pages_var = ctk.BooleanVar(value=False)
         self.num_skip_pages_var = ctk.StringVar(value="10")
+        self.use_custom_author_var = ctk.BooleanVar(value=False)
+        self.comment_author_var = ctk.StringVar(value="")
         
         self.api_llm_var = ctk.StringVar(value="ChatGPT")
         self.api_model_var = ctk.StringVar(value="gpt-4o-mini")
@@ -121,6 +164,9 @@ class QuironGUI:
         self.config_data["last_agent"] = self.agent_var.get()
         self.config_data["cli_model"] = self.cli_model_var.get()
         self.config_data["mode"] = self.mode_var.get()
+        self.config_data["doc_type"] = self.get_doc_type_key()
+        self.config_data["use_custom_author"] = self.use_custom_author_var.get()
+        self.config_data["comment_author"] = self.comment_author_var.get().strip()
         
         try:
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
@@ -134,12 +180,24 @@ class QuironGUI:
         if "last_agent" in self.config_data:
             self.agent_var.set(self.config_data["last_agent"])
         if "cli_model" in self.config_data:
-            self.cli_model_var.set(self.config_data["cli_model"])
+            saved_cli = self.config_data["cli_model"]
+            if saved_cli in LEGACY_CLI_MODELS:
+                saved_cli = CLI_MODELS[0]
+            self.cli_model_var.set(saved_cli)
         if "last_llm" in self.config_data:
             self.api_llm_var.set(self.config_data["last_llm"])
         if "last_model" in self.config_data:
             self.api_model_var.set(self.config_data["last_model"])
+        if "doc_type" in self.config_data:
+            dt = self.config_data["doc_type"]
+            self.doc_type_label_var.set(DOC_TYPE_LABELS.get(dt, DOC_TYPE_LABELS["estadia"]))
+        if "use_custom_author" in self.config_data:
+            self.use_custom_author_var.set(bool(self.config_data["use_custom_author"]))
+        if "comment_author" in self.config_data:
+            self.comment_author_var.set(str(self.config_data["comment_author"]))
         self.toggle_mode()
+        self.toggle_custom_author()
+        self.on_doc_type_change()
 
     def update_api_key_from_config(self, *args):
         llm = self.api_llm_var.get()
@@ -217,17 +275,23 @@ class QuironGUI:
         file_title = ctk.CTkLabel(file_frame, text="1. Selección de Archivos", font=ctk.CTkFont(size=14, weight="bold"))
         file_title.grid(row=0, column=0, columnspan=3, sticky=tk.W, padx=10, pady=(10, 5))
         
-        ctk.CTkLabel(file_frame, text="Memoria / Tesis (PDF):").grid(row=1, column=0, sticky=tk.W, padx=10, pady=5)
+        ctk.CTkLabel(file_frame, text="Documento (PDF / DOCX):").grid(row=1, column=0, sticky=tk.W, padx=10, pady=5)
         self.file_entry = ctk.CTkEntry(file_frame, textvariable=self.input_file, state='readonly')
         self.file_entry.grid(row=1, column=1, sticky="ew", padx=5, pady=5)
         
-        ctk.CTkButton(file_frame, text="Buscar PDF...", command=self.browse_file, width=120).grid(row=1, column=2, padx=10, pady=5)
+        ctk.CTkButton(file_frame, text="Buscar archivo...", command=self.browse_file, width=120).grid(row=1, column=2, padx=10, pady=5)
 
-        ctk.CTkLabel(file_frame, text="Guía / Manual (PDF):").grid(row=2, column=0, sticky=tk.W, padx=10, pady=(5, 10))
+        ctk.CTkLabel(file_frame, text="Guía / Manual (PDF / DOCX):").grid(row=2, column=0, sticky=tk.W, padx=10, pady=5)
         self.guide_entry = ctk.CTkEntry(file_frame, textvariable=self.guide_file, state='readonly')
-        self.guide_entry.grid(row=2, column=1, sticky="ew", padx=5, pady=(5, 10))
+        self.guide_entry.grid(row=2, column=1, sticky="ew", padx=5, pady=5)
         
-        ctk.CTkButton(file_frame, text="Buscar Guía...", command=self.browse_guide, width=120).grid(row=2, column=2, padx=10, pady=(5, 10))
+        ctk.CTkButton(file_frame, text="Buscar Guía...", command=self.browse_guide, width=130).grid(row=2, column=2, padx=10, pady=5)
+
+        ctk.CTkLabel(file_frame, text="Guía Preguntas Editorial:").grid(row=3, column=0, sticky=tk.W, padx=10, pady=(5, 10))
+        self.qa_guide_entry = ctk.CTkEntry(file_frame, textvariable=self.qa_guide_file, state='readonly')
+        self.qa_guide_entry.grid(row=3, column=1, sticky="ew", padx=5, pady=(5, 10))
+        
+        ctk.CTkButton(file_frame, text="Buscar Preguntas...", command=self.browse_qa_guide, width=130).grid(row=3, column=2, padx=10, pady=(5, 10))
         
         # --- Sección 2: Opciones de Corrección ---
         options_frame = ctk.CTkFrame(main_frame)
@@ -235,27 +299,41 @@ class QuironGUI:
         
         options_title = ctk.CTkLabel(options_frame, text="2. Opciones de Ejecución", font=ctk.CTkFont(size=14, weight="bold"))
         options_title.grid(row=0, column=0, columnspan=2, sticky=tk.W, padx=10, pady=(10, 5))
+
+        # Tipo de documento
+        ctk.CTkLabel(options_frame, text="Tipo de documento:").grid(row=1, column=0, sticky=tk.W, padx=10, pady=5)
+        self.doc_type_combo = ctk.CTkComboBox(
+            options_frame,
+            variable=self.doc_type_label_var,
+            values=list(DOC_TYPE_LABELS.values()),
+            state='readonly',
+            width=240,
+            command=self.on_doc_type_change,
+        )
+        self.doc_type_combo.grid(row=1, column=1, sticky=tk.W, pady=5)
         
         # Tareas
-        ctk.CTkLabel(options_frame, text="Tareas:").grid(row=1, column=0, sticky=tk.W, padx=10, pady=5)
+        ctk.CTkLabel(options_frame, text="Tareas:").grid(row=2, column=0, sticky=tk.W, padx=10, pady=5)
         tasks_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
-        tasks_frame.grid(row=1, column=1, sticky=tk.W, pady=5)
-        ctk.CTkCheckBox(tasks_frame, text="Ortografía", variable=self.do_spelling_var).pack(side=tk.LEFT, padx=(0, 15))
-        ctk.CTkCheckBox(tasks_frame, text="Metodología (Sinodales)", variable=self.do_methodology_var).pack(side=tk.LEFT, padx=(0, 15))
-        ctk.CTkCheckBox(tasks_frame, text="Verif. Guía", variable=self.do_guide_var).pack(side=tk.LEFT, padx=(0, 10))
+        tasks_frame.grid(row=2, column=1, sticky=tk.W, pady=5)
+        ctk.CTkCheckBox(tasks_frame, text="Ortografía", variable=self.do_spelling_var).pack(side=tk.LEFT, padx=(0, 12))
+        self.methodology_cb = ctk.CTkCheckBox(tasks_frame, text="Metodología (Sinodales)", variable=self.do_methodology_var)
+        self.methodology_cb.pack(side=tk.LEFT, padx=(0, 12))
+        ctk.CTkCheckBox(tasks_frame, text="Verif. Guía", variable=self.do_guide_var).pack(side=tk.LEFT, padx=(0, 12))
+        ctk.CTkCheckBox(tasks_frame, text="Preguntas Editorial (TXT)", variable=self.do_editorial_qa_var).pack(side=tk.LEFT, padx=(0, 6))
         
         # Agentes y Modo
-        ctk.CTkLabel(options_frame, text="Modo:").grid(row=2, column=0, sticky=tk.W, padx=10, pady=5)
+        ctk.CTkLabel(options_frame, text="Modo:").grid(row=3, column=0, sticky=tk.W, padx=10, pady=5)
         mode_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
-        mode_frame.grid(row=2, column=1, sticky=tk.W, pady=5)
+        mode_frame.grid(row=3, column=1, sticky=tk.W, pady=5)
         
         ctk.CTkRadioButton(mode_frame, text="CLI Local (agy, gh, claude)", variable=self.mode_var, value="cli", command=self.toggle_mode).pack(side=tk.LEFT, padx=(0, 10))
         ctk.CTkRadioButton(mode_frame, text="API Directa", variable=self.mode_var, value="api", command=self.toggle_mode).pack(side=tk.LEFT, padx=(0, 10))
         
-        ctk.CTkLabel(options_frame, text="Hilos paralelos:").grid(row=3, column=0, sticky=tk.W, padx=10, pady=5)
+        ctk.CTkLabel(options_frame, text="Hilos paralelos:").grid(row=4, column=0, sticky=tk.W, padx=10, pady=5)
         
         agents_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
-        agents_frame.grid(row=3, column=1, sticky=tk.W, pady=5)
+        agents_frame.grid(row=4, column=1, sticky=tk.W, pady=5)
         self.agents_label = ctk.CTkLabel(agents_frame, text=f"{self.agents_var.get()}")
         self.agents_label.pack(side=tk.LEFT, padx=(0, 5))
         agents_slider = ctk.CTkSlider(agents_frame, from_=1, to=50, variable=self.agents_var, command=self.update_agents_label)
@@ -271,16 +349,9 @@ class QuironGUI:
         self.cli_model_combo = ctk.CTkComboBox(
             self.cli_frame,
             variable=self.cli_model_var,
-            values=[
-                "gemini-3.8-flash-low",
-                "gemini-3.8-flash-medium",
-                "gemini-3.8-flash-high",
-                "claude-sonnet-5-5-low",
-                "claude-opus-5-5-low",
-                "gpt-oss-120b-medium"
-            ],
+            values=CLI_MODELS,
             state='normal',
-            width=220
+            width=250
         )
         self.cli_model_combo.grid(row=1, column=1, sticky=tk.W, padx=10)
         
@@ -305,20 +376,39 @@ class QuironGUI:
         self.update_api_key_from_config()
         
         # Colocar frames dinámicos
-        self.cli_frame.grid(row=4, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
-        self.api_frame.grid(row=5, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+        self.cli_frame.grid(row=5, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+        self.api_frame.grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
         
         # Omitir páginas iniciales
         skip_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
-        skip_frame.grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+        skip_frame.grid(row=7, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
         self.skip_cb = ctk.CTkCheckBox(skip_frame, text="Cortar/Omitir primeras páginas (desde la 1 hasta la:", variable=self.skip_first_pages_var, command=self.toggle_skip_pages)
         self.skip_cb.pack(side=tk.LEFT, padx=(0, 5))
         self.skip_entry = ctk.CTkEntry(skip_frame, textvariable=self.num_skip_pages_var, width=60, state='disabled')
         self.skip_entry.pack(side=tk.LEFT, padx=(0, 5))
         ctk.CTkLabel(skip_frame, text=")").pack(side=tk.LEFT)
 
+        # Autor personalizado en comentarios (quitar nombre 'Quirón')
+        author_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
+        author_frame.grid(row=8, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+        self.custom_author_cb = ctk.CTkCheckBox(
+            author_frame,
+            text="Quitar 'Quirón' en comentarios y usar autor:",
+            variable=self.use_custom_author_var,
+            command=self.toggle_custom_author,
+        )
+        self.custom_author_cb.pack(side=tk.LEFT, padx=(0, 8))
+        self.custom_author_entry = ctk.CTkEntry(
+            author_frame,
+            textvariable=self.comment_author_var,
+            placeholder_text="Nombre del revisor (o vacío)",
+            width=220,
+            state='disabled',
+        )
+        self.custom_author_entry.pack(side=tk.LEFT)
+
         # Sobrescribir
-        ctk.CTkCheckBox(options_frame, text="Sobrescribir archivo original", variable=self.overwrite_var).grid(row=7, column=0, columnspan=2, sticky=tk.W, padx=10, pady=(5, 10))
+        ctk.CTkCheckBox(options_frame, text="Sobrescribir archivo original", variable=self.overwrite_var).grid(row=9, column=0, columnspan=2, sticky=tk.W, padx=10, pady=(5, 10))
         
         # --- Sección 3: Acciones ---
         action_frame = ctk.CTkFrame(main_frame, fg_color="transparent")
@@ -360,15 +450,26 @@ class QuironGUI:
         self.agents_label.configure(text=f"{int(value)}")
         self.agents_var.set(int(value))
 
+    def get_doc_type_key(self) -> str:
+        return DOC_TYPE_FROM_LABEL.get(self.doc_type_label_var.get(), "estadia")
+
+    def on_doc_type_change(self, *args):
+        doc_type = self.get_doc_type_key()
+        if hasattr(self, "methodology_cb"):
+            if doc_type == "capitulo_libro":
+                self.methodology_cb.configure(text="Revisión Editorial (Capítulo)")
+            else:
+                self.methodology_cb.configure(text="Metodología (Sinodales)")
+
     def toggle_mode(self):
         mode = self.mode_var.get()
         if mode == "cli":
             self.api_frame.grid_remove()
-            self.cli_frame.grid(row=4, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+            self.cli_frame.grid(row=5, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
             self.terminal_button.pack(side=tk.RIGHT, padx=5)
         else:
             self.cli_frame.grid_remove()
-            self.api_frame.grid(row=5, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+            self.api_frame.grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
             self.terminal_button.pack_forget()
 
     def toggle_skip_pages(self):
@@ -377,21 +478,50 @@ class QuironGUI:
         else:
             self.skip_entry.configure(state='disabled')
 
+    def toggle_custom_author(self):
+        if self.use_custom_author_var.get():
+            self.custom_author_entry.configure(state='normal')
+        else:
+            self.custom_author_entry.configure(state='disabled')
+
     def browse_file(self):
         file_path = filedialog.askopenfilename(
-            title="Seleccionar Memoria PDF",
-            filetypes=[("Archivos PDF", "*.pdf")]
+            title="Seleccionar Documento (PDF o Word)",
+            filetypes=[
+                ("Documentos (PDF / Word)", "*.pdf *.docx"),
+                ("Archivos PDF", "*.pdf"),
+                ("Documentos Word", "*.docx"),
+            ]
         )
         if file_path:
             self.input_file.set(file_path)
 
     def browse_guide(self):
         file_path = filedialog.askopenfilename(
-            title="Seleccionar Guía o Manual (PDF)",
-            filetypes=[("Archivos PDF", "*.pdf")]
+            title="Seleccionar Guía o Manual (PDF, Word o TXT)",
+            filetypes=[
+                ("Documentos (PDF / Word / TXT)", "*.pdf *.docx *.txt *.md"),
+                ("Archivos PDF", "*.pdf"),
+                ("Documentos Word", "*.docx"),
+                ("Archivos de Texto", "*.txt *.md"),
+            ]
         )
         if file_path:
             self.guide_file.set(file_path)
+
+    def browse_qa_guide(self):
+        file_path = filedialog.askopenfilename(
+            title="Seleccionar Guía de Preguntas y Respuestas Editorial (TXT, Word o PDF)",
+            filetypes=[
+                ("Guías (TXT / Word / PDF)", "*.txt *.md *.docx *.pdf"),
+                ("Archivos de Texto", "*.txt *.md"),
+                ("Documentos Word", "*.docx"),
+                ("Archivos PDF", "*.pdf"),
+            ]
+        )
+        if file_path:
+            self.qa_guide_file.set(file_path)
+            self.do_editorial_qa_var.set(True)
 
     def login_antigravity(self):
         if os.name == 'nt':
@@ -406,8 +536,8 @@ class QuironGUI:
         editor.attributes("-topmost", True)
         
         try:
-            from corrector import load_prompts
-            prompts = load_prompts()
+            from corrector import load_prompts, load_editorial_qa_prompt
+            prompts = load_prompts(doc_type=self.get_doc_type_key())
             if len(prompts) == 2:
                 system_personality, guide_prompt = prompts
             elif len(prompts) == 3:
@@ -415,8 +545,9 @@ class QuironGUI:
             else:
                 system_personality = prompts[0]
                 guide_prompt = ""
+            editorial_qa_prompt = load_editorial_qa_prompt()
         except ImportError:
-            system_personality, guide_prompt = "", ""
+            system_personality, guide_prompt, editorial_qa_prompt = "", "", ""
             
         main_frame = ctk.CTkFrame(editor)
         main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
@@ -449,40 +580,61 @@ class QuironGUI:
                     messagebox.showinfo("Guardado", f"El prompt se guardó correctamente en:\n{file_path}")
                 except Exception as e:
                     messagebox.showerror("Error", f"No se pudo guardar el archivo:\n{e}")
-        
+
+        tabview = ctk.CTkTabview(main_frame)
+        tabview.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        tab_spelling = tabview.add("Corrector Ortográfico")
+        tab_guide = tabview.add("Verificador de Guía")
+        tab_qa = tabview.add("Preguntas Editorial (TXT)")
+
         # Corrector Prompt
-        header_frame_1 = ctk.CTkFrame(main_frame, fg_color="transparent")
-        header_frame_1.pack(fill=tk.X, pady=(0,5))
+        header_frame_1 = ctk.CTkFrame(tab_spelling, fg_color="transparent")
+        header_frame_1.pack(fill=tk.X, pady=(5, 5))
         ctk.CTkLabel(header_frame_1, text="Personalidad del Corrector Ortográfico:", font=ctk.CTkFont(weight="bold")).pack(side=tk.LEFT)
         buttons_1 = ctk.CTkFrame(header_frame_1, fg_color="transparent")
         buttons_1.pack(side=tk.RIGHT)
         ctk.CTkButton(buttons_1, text="Cargar TXT", width=100, command=lambda: load_txt_to_widget(system_text)).pack(side=tk.LEFT, padx=(0,5))
         ctk.CTkButton(buttons_1, text="Guardar TXT", width=100, command=lambda: save_widget_to_txt(system_text)).pack(side=tk.LEFT)
         
-        system_text = ctk.CTkTextbox(main_frame, height=180, wrap=tk.WORD, font=("Consolas", 12))
-        system_text.pack(fill=tk.BOTH, expand=True, pady=(0, 15))
+        system_text = ctk.CTkTextbox(tab_spelling, wrap=tk.WORD, font=("Consolas", 12))
+        system_text.pack(fill=tk.BOTH, expand=True, pady=(0, 5))
         system_text.insert(tk.END, system_personality)
         
         # Guide Prompt
-        header_frame_3 = ctk.CTkFrame(main_frame, fg_color="transparent")
-        header_frame_3.pack(fill=tk.X, pady=(0,5))
+        header_frame_3 = ctk.CTkFrame(tab_guide, fg_color="transparent")
+        header_frame_3.pack(fill=tk.X, pady=(5, 5))
         ctk.CTkLabel(header_frame_3, text="Prompt del Verificador de Guía/Manual:", font=ctk.CTkFont(weight="bold")).pack(side=tk.LEFT)
         buttons_3 = ctk.CTkFrame(header_frame_3, fg_color="transparent")
         buttons_3.pack(side=tk.RIGHT)
         ctk.CTkButton(buttons_3, text="Cargar TXT", width=100, command=lambda: load_txt_to_widget(guide_text)).pack(side=tk.LEFT, padx=(0,5))
         ctk.CTkButton(buttons_3, text="Guardar TXT", width=100, command=lambda: save_widget_to_txt(guide_text)).pack(side=tk.LEFT)
         
-        guide_text = ctk.CTkTextbox(main_frame, height=180, wrap=tk.WORD, font=("Consolas", 12))
-        guide_text.pack(fill=tk.BOTH, expand=True, pady=(0, 15))
+        guide_text = ctk.CTkTextbox(tab_guide, wrap=tk.WORD, font=("Consolas", 12))
+        guide_text.pack(fill=tk.BOTH, expand=True, pady=(0, 5))
         guide_text.insert(tk.END, guide_prompt)
+
+        # Editorial QA Prompt
+        header_frame_4 = ctk.CTkFrame(tab_qa, fg_color="transparent")
+        header_frame_4.pack(fill=tk.X, pady=(5, 5))
+        ctk.CTkLabel(header_frame_4, text="Prompt para Guía de Preguntas y Respuestas Editorial:", font=ctk.CTkFont(weight="bold")).pack(side=tk.LEFT)
+        buttons_4 = ctk.CTkFrame(header_frame_4, fg_color="transparent")
+        buttons_4.pack(side=tk.RIGHT)
+        ctk.CTkButton(buttons_4, text="Cargar TXT", width=100, command=lambda: load_txt_to_widget(qa_text)).pack(side=tk.LEFT, padx=(0,5))
+        ctk.CTkButton(buttons_4, text="Guardar TXT", width=100, command=lambda: save_widget_to_txt(qa_text)).pack(side=tk.LEFT)
+        
+        qa_text = ctk.CTkTextbox(tab_qa, wrap=tk.WORD, font=("Consolas", 12))
+        qa_text.pack(fill=tk.BOTH, expand=True, pady=(0, 5))
+        qa_text.insert(tk.END, editorial_qa_prompt)
         
         def save_prompts():
             new_system = system_text.get("1.0", tk.END).strip()
             new_guide = guide_text.get("1.0", tk.END).strip()
+            new_qa = qa_text.get("1.0", tk.END).strip()
             
             prompts_data = {
                 "system_personality": new_system,
-                "guide_prompt": new_guide
+                "guide_prompt": new_guide,
+                "editorial_qa_prompt": new_qa,
             }
             
             try:
@@ -521,14 +673,34 @@ class QuironGUI:
                 self.progress_label.configure(text="0/0 páginas (0.0%)")
         self.root.after(0, _update)
 
-    def run_correction_thread(self, input_path, output_path, num_agents, agent_name, mode, api_llm, api_model, do_spelling, do_methodology, do_guide, guide_path, cli_model="", skip_first_pages=0):
+    def run_correction_thread(self, input_path, output_path, num_agents, agent_name, mode, api_llm, api_model, do_spelling, do_methodology, do_guide, guide_path, cli_model="", skip_first_pages=0, doc_type="estadia", comment_author="Quirón", do_editorial_qa=False, qa_guide_path=""):
         try:
-            corregir_reporte_pdf(input_path, output_path, num_agents, agent_name, mode, api_llm, api_model, do_spelling=do_spelling, do_methodology=do_methodology, do_guide=do_guide, guide_path=guide_path, cli_model=cli_model, skip_first_pages=skip_first_pages, stop_event=self.stop_event, progress_callback=self.update_gui_progress)
+            corregir_reporte_pdf(
+                input_path,
+                output_path,
+                num_agents,
+                agent_name,
+                mode,
+                api_llm,
+                api_model,
+                do_spelling=do_spelling,
+                do_methodology=do_methodology,
+                do_guide=do_guide,
+                guide_path=guide_path,
+                cli_model=cli_model,
+                skip_first_pages=skip_first_pages,
+                doc_type=doc_type,
+                comment_author=comment_author,
+                do_editorial_qa=do_editorial_qa,
+                qa_guide_path=qa_guide_path,
+                stop_event=self.stop_event,
+                progress_callback=self.update_gui_progress,
+            )
             if self.stop_event.is_set():
                 self.msg_queue.put("\n>>> PROCESO DETENIDO POR EL USUARIO <<<\n")
             else:
                 self.msg_queue.put("\n>>> PROCESO FINALIZADO CON ÉXITO <<<\n")
-                messagebox.showinfo("Completado", "El reporte ha sido procesado exitosamente.")
+                messagebox.showinfo("Completado", "El documento ha sido procesado exitosamente.")
             self.save_config()
         except Exception as e:
             self.msg_queue.put(f"\n[ERROR CRÍTICO] {e}\n")
@@ -545,7 +717,7 @@ class QuironGUI:
     def start_correction(self):
         input_path = self.input_file.get()
         if not input_path or not os.path.exists(input_path):
-            messagebox.showwarning("Atención", "Por favor, selecciona un archivo PDF válido.")
+            messagebox.showwarning("Atención", "Por favor, selecciona un archivo PDF o DOCX válido.")
             return
             
         num_agents = self.agents_var.get()
@@ -607,9 +779,15 @@ class QuironGUI:
         self.msg_queue.put(f"Archivo salida: {output_path}\n")
         
         guide_path = self.guide_file.get()
+        qa_guide_path = self.qa_guide_file.get()
         do_spelling = self.do_spelling_var.get()
         do_methodology = self.do_methodology_var.get()
         do_guide = self.do_guide_var.get()
+        do_editorial_qa = self.do_editorial_qa_var.get()
+        doc_type = self.get_doc_type_key()
+        comment_author = self.comment_author_var.get().strip() if self.use_custom_author_var.get() else "Quirón"
+        self.msg_queue.put(f"Tipo de documento: {DOC_TYPE_LABELS.get(doc_type, doc_type)}\n")
+        self.msg_queue.put(f"Autor en comentarios: {comment_author if comment_author else '(sin nombre)'}\n")
         
         skip_first_pages = 0
         if self.skip_first_pages_var.get():
@@ -621,7 +799,7 @@ class QuironGUI:
         if skip_first_pages > 0:
             self.msg_queue.put(f"Omitiendo las primeras {skip_first_pages} páginas (desde la 1 hasta la {skip_first_pages})...\n")
 
-        if not do_spelling and not do_methodology and not do_guide:
+        if not do_spelling and not do_methodology and not do_guide and not do_editorial_qa:
             self.msg_queue.put("No se seleccionó ninguna tarea a realizar.\n")
             self.run_button.configure(state=tk.NORMAL)
             self.stop_button.configure(state=tk.DISABLED)
@@ -630,9 +808,39 @@ class QuironGUI:
         if do_guide and not guide_path:
             self.msg_queue.put("AVISO: Tarea de Verificación de Guía ignorada por no seleccionar archivo de Guía.\n")
             do_guide = False
+
+        if do_editorial_qa and not qa_guide_path:
+            self.msg_queue.put("AVISO: Tarea de Preguntas Editorial (TXT) ignorada por no seleccionar archivo de Guía de Preguntas.\n")
+            do_editorial_qa = False
+
+        if not do_spelling and not do_methodology and not do_guide and not do_editorial_qa:
+            self.run_button.configure(state=tk.NORMAL)
+            self.stop_button.configure(state=tk.DISABLED)
+            return
             
         # Lanzar el hilo
-        thread = threading.Thread(target=self.run_correction_thread, args=(input_path, output_path, num_agents, agent_name, mode, api_llm, api_model, do_spelling, do_methodology, do_guide, guide_path, cli_model, skip_first_pages))
+        thread = threading.Thread(
+            target=self.run_correction_thread,
+            args=(
+                input_path,
+                output_path,
+                num_agents,
+                agent_name,
+                mode,
+                api_llm,
+                api_model,
+                do_spelling,
+                do_methodology,
+                do_guide,
+                guide_path,
+                cli_model,
+                skip_first_pages,
+                doc_type,
+                comment_author,
+                do_editorial_qa,
+                qa_guide_path,
+            ),
+        )
         thread.daemon = True
         thread.start()
 
