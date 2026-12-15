@@ -405,6 +405,48 @@ DEFAULT_EDITORIAL_QA_PROMPT = (
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROMPTS_FILE = os.path.join(BASE_DIR, "prompts.json")
+PROFILES_DIR = os.path.join(BASE_DIR, "perfiles")
+
+def list_builtin_profiles() -> list:
+    """
+    Lista los archivos de perfil (.md, .txt, .docx) disponibles en la carpeta `perfiles/`.
+    Retorna lista de tuplas (nombre_visible, ruta_absoluta).
+    """
+    profiles = []
+    if not os.path.isdir(PROFILES_DIR):
+        return profiles
+    pretty_map = {
+        "reporte_estadia": "Reporte de Estadía / Memoria",
+        "tesis_posgrado": "Tesis de Posgrado (Maestría / Doctorado)",
+        "articulo_cientifico": "Artículo Científico (JCR / Scopus)",
+        "capitulo_libro": "Capítulo de Libro Académico",
+    }
+    for fname in sorted(os.listdir(PROFILES_DIR)):
+        if fname.startswith("~$"):
+            continue
+        ext = os.path.splitext(fname)[1].lower()
+        if ext in (".md", ".txt", ".docx"):
+            stem = os.path.splitext(fname)[0]
+            label = pretty_map.get(stem, stem.replace("_", " ").replace("-", " ").title())
+            profiles.append((label, os.path.join(PROFILES_DIR, fname)))
+    return profiles
+
+def read_prompt_file(file_path: str) -> str:
+    """Lee un archivo de prompt o perfil en formato .docx, .md, .txt o .pdf."""
+    return extract_text_from_any_file(file_path)
+
+def save_prompt_file(file_path: str, content: str) -> None:
+    """Guarda un prompt o perfil en formato .docx, .md o .txt."""
+    lower = file_path.lower()
+    if lower.endswith(".docx"):
+        from docx import Document as DocxDocument
+        d = DocxDocument()
+        for line in content.splitlines():
+            d.add_paragraph(line)
+        d.save(file_path)
+    else:
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(content)
 
 def load_prompts(doc_type: str = "estadia"):
     default_sys = (
@@ -457,13 +499,15 @@ def extract_text_from_any_file(file_path: str) -> str:
     finally:
         guide_doc.close()
 
-def run_agent_cli(text_content: str, page_num: int, agent: str = "Antigravity", model: str = "", doc_type: str = "estadia") -> list:
+def run_agent_cli(text_content: str, page_num: int, agent: str = "Antigravity", model: str = "", doc_type: str = "estadia", profile_prompt: str = "") -> list:
     """
     Ejecuta el agente instruyéndole a leer un archivo de texto y generar un JSON con los errores.
     Devuelve la lista de errores encontrados.
     """
     try:
         system_personality, _ = load_prompts(doc_type=doc_type)
+        if profile_prompt.strip():
+            system_personality = f"{system_personality}\n\n[PERFIL DE REVISIÓN ACTIVO]\n{profile_prompt.strip()}"
         system_prompt = f"{system_personality}\n\n{SYSTEM_PROMPT_JSON_INSTRUCTIONS}"
         text_file_path = os.path.abspath(f"temp_page_{page_num}.txt")
         
@@ -707,11 +751,13 @@ def run_editorial_qa_cli(full_text: str, qa_guide_text: str, agent: str = "Antig
     return ""
 
 
-def run_agent_api(text_content: str, api_llm: str, api_model: str, doc_type: str = "estadia") -> list:
+def run_agent_api(text_content: str, api_llm: str, api_model: str, doc_type: str = "estadia", profile_prompt: str = "") -> list:
     """
     Ejecuta el agente utilizando llamadas directas a la API del proveedor seleccionado.
     """
     system_personality, _ = load_prompts(doc_type=doc_type)
+    if profile_prompt.strip():
+        system_personality = f"{system_personality}\n\n[PERFIL DE REVISIÓN ACTIVO]\n{profile_prompt.strip()}"
     system_prompt = f"{system_personality}\n\n{SYSTEM_PROMPT_JSON_INSTRUCTIONS}"
     prompt = f"{system_prompt}\n\nEl texto a analizar es el siguiente:\n\n{text_content}"
     
@@ -1151,17 +1197,62 @@ def crear_barra_progreso(actual: int, total: int, ancho: int = 20) -> str:
     barra = "█" * llenos + "░" * (ancho - llenos)
     return f"[{barra}] {actual}/{total} páginas ({porcentaje:.1f}%)"
 
-def corregir_reporte_pdf(input_path: str, output_path: str, num_agents: int = 10, agent_name: str = "Antigravity", mode: str = "cli", api_llm: str = "", api_model: str = "", do_spelling: bool = True, do_methodology: bool = True, do_guide: bool = False, guide_path: str = "", cli_model: str = "", skip_first_pages: int = 0, doc_type: str = "estadia", comment_author: str = "Quirón", do_editorial_qa: bool = False, qa_guide_path: str = "", stop_event=None, progress_callback=None):
+def run_agent_ollama(text_content: str, ollama_url: str, ollama_model: str, doc_type: str = "estadia", profile_prompt: str = "") -> list:
+    """
+    Ejecuta la revisión ortográfica usando un modelo local de Ollama (100% privado).
+    """
+    from llm_client import LLMClient, LLMConfig
+
+    system_personality, _ = load_prompts(doc_type=doc_type)
+    if profile_prompt.strip():
+        system_personality = f"{system_personality}\n\n[PERFIL DE REVISIÓN ACTIVO]\n{profile_prompt.strip()}"
+    system_prompt = f"{system_personality}\n\n{SYSTEM_PROMPT_JSON_INSTRUCTIONS}"
+    prompt = f"El texto a analizar es el siguiente:\n\n{text_content}"
+
+    cfg = LLMConfig(mode="ollama", ollama_url=ollama_url, ollama_model=ollama_model)
+    parsed = LLMClient(cfg).generate_json(prompt=prompt, system_prompt=system_prompt, temperature=0.15)
+    if isinstance(parsed, list):
+        return parsed
+    if isinstance(parsed, dict):
+        return [parsed]
+    return []
+
+
+def corregir_reporte_pdf(input_path: str, output_path: str, num_agents: int = 10, agent_name: str = "Antigravity", mode: str = "cli", api_llm: str = "", api_model: str = "", do_spelling: bool = True, do_methodology: bool = True, do_guide: bool = False, guide_path: str = "", cli_model: str = "", skip_first_pages: int = 0, doc_type: str = "estadia", comment_author: str = "Quirón", do_editorial_qa: bool = False, qa_guide_path: str = "", ollama_url: str = "http://localhost:11434", ollama_model: str = "", use_guide_agents: bool = False, profile_path: str = "", stop_event=None, progress_callback=None):
     """
     Abre el documento de entrada (PDF o DOCX), analiza errores ortográficos y/o contenido
-    (reporte de estadía/tesis o capítulo de libro), agrega anotaciones nativas y guarda el resultado.
+    según el perfil de revisión (.md, .txt o .docx) o tipo de documento, agrega anotaciones nativas y guarda el resultado.
     """
     if not os.path.exists(input_path):
         print(f"Error: El archivo de entrada '{input_path}' no existe.", file=sys.stderr)
         sys.exit(1)
 
+    from llm_client import LLMClient, LLMConfig
+
+    profile_prompt = ""
+    profile_name = ""
+    if profile_path and os.path.exists(profile_path):
+        try:
+            profile_prompt = read_prompt_file(profile_path)
+            profile_name = os.path.splitext(os.path.basename(profile_path))[0].replace("_", " ").replace("-", " ").title()
+        except Exception as e:
+            print(f"  [AVISO] No se pudo leer el archivo de perfil '{profile_path}': {e}", file=sys.stderr)
+
+    llm_config = LLMConfig(
+        mode=mode,
+        agent_name=agent_name,
+        cli_model=cli_model,
+        api_llm=api_llm,
+        api_model=api_model,
+        ollama_url=ollama_url,
+        ollama_model=ollama_model,
+    )
     resolved_author = (comment_author or "").strip()
-    doc_type_label = "Capítulo de Libro" if doc_type == "capitulo_libro" else "Reporte de Estadía / Tesis"
+    doc_type_label = (
+        f"Perfil: {profile_name} ({os.path.basename(profile_path)})"
+        if profile_prompt
+        else ("Capítulo de Libro" if doc_type == "capitulo_libro" else "Reporte de Estadía / Tesis")
+    )
     is_docx = input_path.lower().endswith(".docx")
     docx_page_paras = {}
     docx_all_paras = []
@@ -1185,6 +1276,7 @@ def corregir_reporte_pdf(input_path: str, output_path: str, num_agents: int = 10
     print("\n==================================================")
     print(f"INICIANDO PROCESO DE CORRECCIÓN DE DOCUMENTO ({'DOCX' if is_docx else 'PDF'})")
     print(f"Tipo de documento: {doc_type_label}")
+    print(f"Motor LLM: {llm_config.display_name} (modo: {mode})")
     print(f"Autor en comentarios: {resolved_author if resolved_author else '(sin nombre)'}")
     print(f"Total de páginas a procesar: {total_paginas}")
     if skip_first_pages > 0:
@@ -1247,9 +1339,11 @@ def corregir_reporte_pdf(input_path: str, output_path: str, num_agents: int = 10
             print(f"Lanzando revisión de Lote [Págs {lbl_pages}] ({len(batch_indices)} págs)...")
 
             if mode == "api":
-                raw_errs = run_agent_api(chunk_text, api_llm, api_model, doc_type=doc_type)
+                raw_errs = run_agent_api(chunk_text, api_llm, api_model, doc_type=doc_type, profile_prompt=profile_prompt)
+            elif mode == "ollama":
+                raw_errs = run_agent_ollama(chunk_text, ollama_url, ollama_model, doc_type=doc_type, profile_prompt=profile_prompt)
             else:
-                raw_errs = run_agent_cli(chunk_text, batch_indices[0] + 1, agent_name, cli_model, doc_type=doc_type)
+                raw_errs = run_agent_cli(chunk_text, batch_indices[0] + 1, agent_name, cli_model, doc_type=doc_type, profile_prompt=profile_prompt)
 
             raw_errs, _ = filtrar_falsos_positivos_ligadura(raw_errs)
 
@@ -1402,9 +1496,11 @@ def corregir_reporte_pdf(input_path: str, output_path: str, num_agents: int = 10
             if os.path.exists(temp_intermediate_path):
                 os.remove(temp_intermediate_path)
             return
-        # --- REVISIÓN DE METODOLOGÍA / EDITORIAL (4 AGENTES REVISORES) ---
+        # --- REVISIÓN DE METODOLOGÍA / EDITORIAL / PERFIL ---
         print("\n==================================================")
-        if doc_type == "capitulo_libro":
+        if profile_prompt:
+            print(f"INICIANDO REVISIÓN DE CONTENIDO ({profile_name.upper()})")
+        elif doc_type == "capitulo_libro":
             print("INICIANDO REVISIÓN EDITORIAL Y DE CONTENIDO (CAPÍTULO DE LIBRO)")
         else:
             print("INICIANDO REVISIÓN DE METODOLOGÍA Y ESTRUCTURA (4 SINODALES)")
@@ -1416,6 +1512,9 @@ def corregir_reporte_pdf(input_path: str, output_path: str, num_agents: int = 10
                 model=cli_model,
                 doc_type=doc_type,
                 comment_author=resolved_author,
+                llm_config=llm_config,
+                profile_prompt=profile_prompt,
+                profile_name=profile_name,
             )
             temp_meth_output = output_path + f".meth_tmp{ext_tmp}"
             
@@ -1442,12 +1541,31 @@ def corregir_reporte_pdf(input_path: str, output_path: str, num_agents: int = 10
             if not qa_guide_text:
                 print("  [AVISO] La guía de preguntas editoriales está vacía o no se pudo extraer texto.", file=sys.stderr)
             else:
-                agent_display = f"{api_llm} ({api_model})" if mode == "api" else (f"{agent_name} ({cli_model})" if cli_model else agent_name)
-                print(f"Respondiendo guía de preguntas usando {agent_display}...")
-                if mode == "api":
-                    qa_result = run_editorial_qa_api(full_text, qa_guide_text, api_llm, api_model)
+                agent_display = llm_config.display_name
+                if use_guide_agents:
+                    from guide_orchestrator import GuideOrchestrator
+                    print(f"Ejecutando orquestador multi-agente según la guía usando {agent_display}...")
+                    orchestrator = GuideOrchestrator(LLMClient(llm_config))
+                    qa_result = orchestrator.run(
+                        full_text=full_text,
+                        guide_text=qa_guide_text,
+                        base_qa_prompt=load_editorial_qa_prompt(),
+                        num_workers=num_agents,
+                        stop_event=stop_event,
+                    )
                 else:
-                    qa_result = run_editorial_qa_cli(full_text, qa_guide_text, agent_name, cli_model)
+                    print(f"Respondiendo guía de preguntas usando {agent_display}...")
+                    if mode == "api":
+                        qa_result = run_editorial_qa_api(full_text, qa_guide_text, api_llm, api_model)
+                    elif mode == "ollama":
+                        qa_prompt = load_editorial_qa_prompt()
+                        qa_user = (
+                            f"=== GUÍA DE PREGUNTAS / RÚBRICA EDITORIAL ===\n{qa_guide_text}\n\n"
+                            f"=== DOCUMENTO A EVALUAR ===\n{full_text}"
+                        )
+                        qa_result = LLMClient(llm_config).generate(qa_user, system_prompt=qa_prompt, temperature=0.2)
+                    else:
+                        qa_result = run_editorial_qa_cli(full_text, qa_guide_text, agent_name, cli_model)
 
                 if qa_result:
                     base, _ = os.path.splitext(input_path)
@@ -1467,11 +1585,26 @@ def corregir_reporte_pdf(input_path: str, output_path: str, num_agents: int = 10
         try:
             guide_full_text = extract_text_from_any_file(guide_path)
             
-            agent_display = f"{api_llm} ({api_model})" if mode == "api" else (f"{agent_name} ({cli_model})" if cli_model else agent_name)
+            agent_display = llm_config.display_name
             print(f"--- Iniciando verificación de guía usando {agent_display} ---")
             
-            if mode == "api":
+            if use_guide_agents:
+                from guide_orchestrator import GuideOrchestrator
+                _, guide_prompt = load_prompts(doc_type=doc_type)
+                orchestrator = GuideOrchestrator(LLMClient(llm_config))
+                verificacion_guia = orchestrator.run(
+                    full_text=full_text,
+                    guide_text=guide_full_text,
+                    base_qa_prompt=guide_prompt,
+                    num_workers=num_agents,
+                    stop_event=stop_event,
+                )
+            elif mode == "api":
                 verificacion_guia = run_guide_review_api(full_text, guide_full_text, api_llm, api_model, doc_type=doc_type)
+            elif mode == "ollama":
+                _, guide_prompt = load_prompts(doc_type=doc_type)
+                guide_user = f"=== GUÍA / MANUAL ===\n{guide_full_text}\n\n=== DOCUMENTO A REVISAR ===\n{full_text}"
+                verificacion_guia = LLMClient(llm_config).generate(guide_user, system_prompt=guide_prompt, temperature=0.3)
             else:
                 verificacion_guia = run_guide_review_cli(full_text, guide_full_text, agent_name, cli_model, doc_type=doc_type)
                 
@@ -1546,10 +1679,36 @@ def main():
         help="Ruta a la guía de preguntas y respuestas editoriales (TXT, DOCX o PDF) para generar el archivo *_respuestas_editorial.txt junto al documento original."
     )
     parser.add_argument(
+        "--guide-agents",
+        action="store_true",
+        help="Crea agentes especializados dinámicamente a partir de la guía (Planificador -> Especialistas -> Consolidador)."
+    )
+    parser.add_argument(
+        "--mode",
+        choices=["cli", "api", "ollama"],
+        default="cli",
+        help="Modo de ejecución LLM: 'cli', 'api' u 'ollama' (local)."
+    )
+    parser.add_argument(
+        "--ollama-url",
+        default="http://localhost:11434",
+        help="URL del servidor Ollama local (por defecto http://localhost:11434)."
+    )
+    parser.add_argument(
+        "--ollama-model",
+        default="llama3.1",
+        help="Nombre del modelo local de Ollama a utilizar cuando --mode ollama."
+    )
+    parser.add_argument(
         "--doc-type",
         choices=["estadia", "capitulo_libro"],
         default="estadia",
-        help="Tipo de documento a revisar: 'estadia' (reporte de estadía/tesis) o 'capitulo_libro'."
+        help="Tipo de documento integrado (si no se especifica --profile)."
+    )
+    parser.add_argument(
+        "--profile",
+        default="",
+        help="Ruta a un archivo de perfil/prompt (.md, .txt o .docx) con las instrucciones de revisión."
     )
     parser.add_argument(
         "--author",
@@ -1596,11 +1755,16 @@ def main():
     if args.qa_guide:
         qa_guide_path = os.path.abspath(args.qa_guide)
         
+    profile_path = ""
+    if args.profile:
+        profile_path = os.path.abspath(args.profile)
+
     corregir_reporte_pdf(
         input_path,
         output_path,
         args.agents,
         args.agent_cli,
+        mode=args.mode,
         do_spelling=not args.skip_spelling,
         do_methodology=not args.skip_methodology,
         do_guide=bool(guide_path),
@@ -1610,6 +1774,10 @@ def main():
         comment_author=args.author,
         do_editorial_qa=bool(qa_guide_path),
         qa_guide_path=qa_guide_path,
+        ollama_url=args.ollama_url,
+        ollama_model=args.ollama_model,
+        use_guide_agents=args.guide_agents,
+        profile_path=profile_path,
     )
 
 if __name__ == "__main__":

@@ -137,16 +137,23 @@ class Section:
 
 class AgyClient:
     """
-    Wrapper para interactuar con antigravity-cli (`agy`) instalado en la PC.
-    Ejecuta agentes en modo headless mediante `agy -p "<prompt>"` y parsea
-    la respuesta estructurada en formato JSON hacia instancias de ReviewComment.
+    Wrapper unificado para interactuar con el LLM configurado:
+      - Si se recibe `llm_config` (CLI, API Directa u Ollama), delega en `LLMClient`.
+      - De lo contrario, usa `antigravity-cli` (`agy`) instalado en la PC.
     """
 
-    def __init__(self, cli_command: str = "agy", timeout_seconds: int = 120, model: str = ""):
+    def __init__(self, cli_command: str = "agy", timeout_seconds: int = 120, model: str = "", llm_config: Any = None):
         self.cli_command = cli_command
         self.timeout_seconds = timeout_seconds
         self.model = model
-        self.is_installed = self._check_installation()
+        self.llm_config = llm_config
+        self._unified_client = None
+        if llm_config is not None:
+            from llm_client import LLMClient
+            self._unified_client = LLMClient(llm_config)
+            self.is_installed = self._unified_client.is_available()
+        else:
+            self.is_installed = self._check_installation()
 
     def _check_installation(self) -> bool:
         """Verifica si `agy` está disponible en el PATH del sistema."""
@@ -163,10 +170,14 @@ class AgyClient:
 
     def query(self, prompt: str) -> str:
         """
-        Ejecuta `agy -p "<prompt>"` de forma no interactiva y captura stdout.
-        Para evitar desbordamientos de buffer o límites de argumentos en la consola de Windows,
-        si el prompt es extenso se almacena en un archivo temporal y se le indica a agy que lo lea.
+        Ejecuta la consulta al LLM configurado (CLI, API Directa u Ollama) y retorna el texto.
         """
+        if self._unified_client is not None:
+            out = self._unified_client.generate(prompt, temperature=0.2, context_label="Revisor Contenido")
+            if not out:
+                raise RuntimeError(f"Sin respuesta desde {self.llm_config.display_name}")
+            return out
+
         if not self.is_installed:
             raise RuntimeError(
                 f"antigravity-cli ('{self.cli_command}') no está instalado o no se encuentra en el PATH."
@@ -494,16 +505,16 @@ class SectionSplitter:
 
     BOOK_CANONICAL_SECTIONS: Dict[str, List[re.Pattern]] = {
         "Referencias": [
-            re.compile(r"^(?:referencias(?:\s+bibliogr[aá]ficas)?|bibliograf[ií]a|fuentes\s+consultadas|obras\s+citadas)\b", re.I),
+            re.compile(r"^(?:referencias(?:\s+bibliogr[aá]ficas)?|bibliograf[ií]a|fuentes\s+consultadas|obras\s+citadas|references|bibliography)\b", re.I),
         ],
         "Introducción/Enfoque": [
-            re.compile(r"(?:resumen|abstract|introducci[oó]n|presentaci[oó]n|prop[oó]sito|objetivos?|planteamiento|justificaci[oó]n)", re.I),
+            re.compile(r"(?:resumen|abstract|introducci[oó]n|introduction|presentaci[oó]n|prop[oó]sito|objetivos?|objectives?|planteamiento|justificaci[oó]n|background)", re.I),
         ],
         "Cierre/Conclusiones": [
-            re.compile(r"(?:resultados|hallazgos|discusi[oó]n|conclusiones?|reflexiones\s+finales|consideraciones\s+finales|trabajo\s+futuro|perspectivas|recomendaciones?)", re.I),
+            re.compile(r"(?:resultados|results|hallazgos|findings|discusi[oó]n|discussion|conclusiones?|conclusions?|reflexiones\s+finales|consideraciones\s+finales|trabajo\s+futuro|future\s+work|perspectivas|recomendaciones?)", re.I),
         ],
         "Desarrollo/Argumentación": [
-            re.compile(r"(?:marco\s+te[oó]rico|estado\s+del\s+arte|antecedentes|fundamentos?|desarrollo|metodolog[ií]a|propuesta|an[aá]lisis|caso\s+de\s+estudio|casos\s+de\s+estudio|aplicaci[oó]n|aplicaciones|modelo|dise[ñn]o)", re.I),
+            re.compile(r"(?:marco\s+te[oó]rico|theoretical|estado\s+del\s+arte|state\s+of\s+the\s+art|related\s+work|antecedentes|fundamentos?|desarrollo|metodolog[ií]a|methodology|materials\s+and\s+methods|methods|propuesta|an[aá]lisis|analysis|caso\s+de\s+estudio|case\s+study|aplicaci[oó]n|modelo|dise[ñn]o|design|experiments?)", re.I),
         ],
     }
 
@@ -513,7 +524,7 @@ class SectionSplitter:
         self.doc_type = doc_type
 
     def categorize_title(self, title: str) -> str:
-        if self.doc_type == "capitulo_libro":
+        if self.doc_type in ("capitulo_libro", "custom_profile"):
             for canonical, patterns in self.BOOK_CANONICAL_SECTIONS.items():
                 for pat in patterns:
                     if pat.search(title):
@@ -619,7 +630,7 @@ class SectionSplitter:
         body_sizes = [b.avg_font_size for b in blocks if not b.is_heading_candidate]
         body_font_base = (sum(body_sizes) / len(body_sizes)) if body_sizes else 11.0
 
-        if self.doc_type == "capitulo_libro":
+        if self.doc_type in ("capitulo_libro", "custom_profile"):
             return self._split_book_chapter(blocks, body_font_base)
 
         detected_headings: List[Tuple[int, str, str, TextBlockMetadata]] = []
@@ -1158,6 +1169,32 @@ class BookEditorialStyleReviewer(BaseAgyReviewer):
         return comments
 
 
+class ProfileContentReviewer(BaseAgyReviewer):
+    """
+    Revisor universal guiado por un perfil externo cargado desde .docx, .md o .txt.
+    Permite revisar cualquier tipo de documento académico (estadía, tesis, artículo, capítulo, etc.)
+    siguiendo las instrucciones exactas del archivo de perfil.
+    """
+
+    reviewer_name = "Revisor de Contenido (Perfil)"
+    category: ReviewCategory = "rigor_metodologico"
+
+    def __init__(
+        self,
+        profile_prompt: str,
+        reviewer_name: str = "Revisor de Contenido",
+        agy_client: Optional[AgyClient] = None,
+    ):
+        super().__init__(agy_client=agy_client)
+        self.reviewer_name = reviewer_name
+        self.system_prompt = (
+            f"{profile_prompt.strip()}\n\n"
+            "Evalúa cuidadosamente la sección proporcionada siguiendo el perfil anterior.\n"
+            "Para cada hallazgo relevante, asigna la categoría más adecuada en 'category' "
+            "entre: \"coherencia_objetivos\", \"rigor_metodologico\", \"validacion_resultados\" o \"formalismo_tecnico\"."
+        )
+
+
 def mock_agent_review(
     methodology_section: Section,
     objectives_context: Section,
@@ -1471,15 +1508,27 @@ class ThesisReviewPipeline:
         model: str = "",
         doc_type: str = "estadia",
         comment_author: str = "Quirón",
+        llm_config: Any = None,
+        profile_prompt: str = "",
+        profile_name: str = "",
     ):
-        self.doc_type = doc_type
+        self.doc_type = "custom_profile" if profile_prompt.strip() else doc_type
+        self.profile_prompt = profile_prompt.strip()
+        self.profile_name = profile_name.strip() or "Revisor de Contenido"
         self.comment_author = (comment_author or "").strip()
-        self.agy_client = AgyClient(cli_command=agy_command, model=model)
+        self.llm_config = llm_config
+        self.agy_client = AgyClient(cli_command=agy_command, model=model, llm_config=llm_config)
         self.extractor = PdfStructuredExtractor()
         self.docx_extractor = DocxStructuredExtractor()
-        self.splitter = SectionSplitter(doc_type=doc_type)
+        self.splitter = SectionSplitter(doc_type=self.doc_type)
 
-        if doc_type == "capitulo_libro":
+        if self.profile_prompt:
+            self.profile_agent = ProfileContentReviewer(
+                profile_prompt=self.profile_prompt,
+                reviewer_name=self.profile_name,
+                agy_client=self.agy_client,
+            )
+        elif doc_type == "capitulo_libro":
             self.coherence_agent = BookStructureReviewer(agy_client=self.agy_client)
             self.methodology_agent = BookContentDepthReviewer(agy_client=self.agy_client)
             self.results_agent = BookConclusionsReviewer(agy_client=self.agy_client)
@@ -1496,8 +1545,12 @@ class ThesisReviewPipeline:
         output_pdf: str | Path = "tesis_revisada_con_comentarios.pdf",
         skip_first_pages: int = 0
     ) -> Tuple[Path, List[ReviewComment]]:
-        doc_label = "Capítulo de Libro" if self.doc_type == "capitulo_libro" else "Reporte de Estadía / Tesis"
-        logger.info(">>> Iniciando Pipeline de Auditoría (%s) con antigravity-cli ('agy')...", doc_label)
+        if self.profile_prompt:
+            doc_label = f"Perfil: {self.profile_name}"
+        else:
+            doc_label = "Capítulo de Libro" if self.doc_type == "capitulo_libro" else "Reporte de Estadía / Tesis"
+        backend_label = self.llm_config.display_name if self.llm_config is not None else "antigravity-cli ('agy')"
+        logger.info(">>> Iniciando Pipeline de Auditoría (%s) con %s...", doc_label, backend_label)
         is_docx = str(input_pdf).lower().endswith(".docx")
 
         # 1. Extracción Estructurada de Texto
@@ -1519,7 +1572,20 @@ class ThesisReviewPipeline:
 
         all_comments: List[ReviewComment] = []
 
-        if self.doc_type == "capitulo_libro":
+        if self.profile_prompt:
+            non_ref_sections = [s for s in sections if s.canonical_name != "Referencias"]
+            if not non_ref_sections:
+                non_ref_sections = sections
+
+            intro_sections = [s for s in non_ref_sections if s.canonical_name == "Introducción/Enfoque"]
+            ctx_intro = "\n".join(s.full_text for s in (intro_sections or non_ref_sections[:1]))
+
+            logger.info(">>> Ejecutando revisión de contenido con perfil '%s' sobre %d sección(es)...", self.profile_name, len(non_ref_sections))
+            for idx_s, sec in enumerate(non_ref_sections):
+                logger.info("Auditando sección %d/%d: %s", idx_s + 1, len(non_ref_sections), sec.heading_title)
+                ctx = ctx_intro if idx_s > 0 else None
+                all_comments.extend(self.profile_agent.evaluate(sec.context_text if idx_s > 0 else sec.full_text, context_text=ctx))
+        elif self.doc_type == "capitulo_libro":
             non_ref_sections = [s for s in sections if s.canonical_name != "Referencias"]
             intro_sections = [s for s in non_ref_sections if s.canonical_name == "Introducción/Enfoque"]
             dev_sections = [s for s in non_ref_sections if s.canonical_name == "Desarrollo/Argumentación"]
@@ -1604,7 +1670,10 @@ class ThesisReviewPipeline:
             logger.info("  [%02d] %s | %s (%s): %s", idx, h.location_label, h.reviewer_name, h.severity.upper(), h.comment[:80] + "..." if len(h.comment) > 80 else h.comment)
 
         # 4. Inyección Visual de Anotaciones en el PDF o DOCX
-        subject_prefix = "Revisión Editorial" if self.doc_type == "capitulo_libro" else "Metodología"
+        if self.profile_prompt:
+            subject_prefix = self.profile_name
+        else:
+            subject_prefix = "Revisión Editorial" if self.doc_type == "capitulo_libro" else "Metodología"
         if is_docx:
             annotator = DocxAnnotator(metadata_index=metadata_index, comment_author=self.comment_author)
         else:
