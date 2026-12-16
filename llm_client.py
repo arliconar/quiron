@@ -1,7 +1,7 @@
 """
 Cliente LLM unificado para Quirón.
 Soporta tres modos de ejecución bajo una misma interfaz:
-  - 'cli'    : Antigravity (`agy`), GitHub CLI (`gh`), Claude Code (`claude`)
+  - 'cli'    : Antigravity (`agy`), Claude Code (`claude`)
   - 'api'    : API Directa (Gemini, ChatGPT, Claude, Grok)
   - 'ollama' : Modelos locales vía Ollama (100% privado / offline)
 """
@@ -133,10 +133,7 @@ class LLMClient:
 
     def is_available(self) -> bool:
         if self.config.mode == "cli":
-            cmd_bin = {
-                "GitHub CLI": "gh",
-                "Claude Code": "claude",
-            }.get(self.config.agent_name, "agy")
+            cmd_bin = "claude" if self.config.agent_name == "Claude Code" else "agy"
             return bool(shutil.which(cmd_bin))
         if self.config.mode == "ollama":
             return bool(self.config.ollama_model.strip())
@@ -194,9 +191,7 @@ class LLMClient:
                     "Sigue todas las instrucciones indicadas en dicho archivo y devuelve únicamente tu respuesta final."
                 )
 
-            if agent == "GitHub CLI":
-                cmd = ["gh", "copilot", "explain", prompt_arg]
-            elif agent == "Claude Code":
+            if agent == "Claude Code":
                 cmd = ["claude", "-p", prompt_arg]
             else:
                 cmd = ["agy", "--dangerously-skip-permissions"]
@@ -221,7 +216,7 @@ class LLMClient:
                     return ansi_escape.sub("", out).strip()
 
                 err_msg = result.stderr.strip()
-                if model and "invalid model selection" in err_msg.lower() and agent not in ("GitHub CLI", "Claude Code"):
+                if model and "invalid model selection" in err_msg.lower() and agent != "Claude Code":
                     lbl = f" [{context_label}]" if context_label else ""
                     print(
                         f"  [AVISO{lbl}] Modelo CLI '{model}' no reconocido por agy. Reintentando con modelo predeterminado...",

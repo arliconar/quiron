@@ -375,33 +375,20 @@ SYSTEM_PROMPT_JSON_INSTRUCTIONS = (
 )
 
 DEFAULT_GUIDE_PROMPT = (
-    "Eres un Verificador de Formato y Lineamientos Académicos. "
-    "Tu tarea es comparar el texto de un documento (tesis/memoria) contra un manual o guía de lineamientos proporcionado. "
-    "Verifica si el documento cumple con la estructura, las reglas de formato, los apartados requeridos y demás exigencias descritas en la guía. "
-    "Enumera los hallazgos: qué se cumple, qué falta y qué áreas deben corregirse para alinear el documento a la guía. "
-    "Proporciona un reporte estructurado y profesional."
+    "Eres un dictaminador y verificador académico/editorial experto. "
+    "Recibirás: (1) una GUÍA, MANUAL, RÚBRICA O CUESTIONARIO y (2) el DOCUMENTO A EVALUAR.\n\n"
+    "INSTRUCCIONES ESTRICTAS:\n"
+    "1. Si la guía contiene preguntas, reactivos, escalas o criterios de evaluación, responde TODOS en el mismo orden y numeración, "
+    "respetando exactamente el formato solicitado en cada punto (valores numéricos, calificaciones, escalas como 1-5/Likert/Sí-No o comentarios abiertos).\n"
+    "2. Si la guía es un manual o documento de lineamientos, verifica sistemáticamente qué requisitos se cumplen, qué falta y qué debe corregirse.\n"
+    "3. Sustenta cada respuesta o hallazgo únicamente en el contenido real del documento evaluado, citando páginas o secciones cuando sea útil.\n"
+    "4. Si algún punto no aplica o no aparece en el documento, indícalo con claridad.\n"
+    "5. Devuelve únicamente el reporte final en texto plano limpio y ordenado, listo para guardarse en un archivo .txt."
 )
 
-DEFAULT_BOOK_CHAPTER_GUIDE_PROMPT = (
-    "Eres un Editor y Verificador de Lineamientos Editoriales para Capítulos de Libro. "
-    "Tu tarea es comparar el texto de un capítulo de libro contra la guía editorial o lineamientos para autores proporcionados. "
-    "Verifica si el capítulo cumple con la estructura, estilo de citación, extensión, apartados requeridos y demás criterios editoriales. "
-    "Enumera los hallazgos: qué se cumple, qué falta y qué áreas deben corregirse para su publicación. "
-    "Proporciona un reporte estructurado y profesional."
-)
+DEFAULT_BOOK_CHAPTER_GUIDE_PROMPT = DEFAULT_GUIDE_PROMPT
 
-DEFAULT_EDITORIAL_QA_PROMPT = (
-    "Eres un dictaminador editorial experto encargado de responder una guía de preguntas, rúbrica o cuestionario de evaluación "
-    "con base en el documento proporcionado.\n\n"
-    "REGLAS ESTRICTAS:\n"
-    "1. Responde TODAS las preguntas, reactivos o criterios incluidos en la guía, respetando exactamente su orden, numeración y secciones.\n"
-    "2. Respeta estrictamente el tipo de respuesta que la guía indique para cada reactivo: valores numéricos, calificaciones, "
-    "escalas (ej. 1-5, Likert, Sí/No, Cumple/Parcial/No cumple) o comentarios abiertos.\n"
-    "3. Sustenta cada respuesta exclusivamente en el contenido real del documento evaluado; cita páginas o apartados cuando ayude a respaldar la valoración.\n"
-    "4. Si un reactivo pide un valor o escala y es pertinente aclarar brevemente el porqué (o si la guía pide justificación), añade una explicación breve y objetiva.\n"
-    "5. Si algún punto de la guía no aplica o no está presente en el documento, indícalo con claridad siguiendo el formato de la guía.\n"
-    "6. Devuelve únicamente el resultado final en texto plano limpio y ordenado (sin bloques markdown innecesarios), listo para guardarse en un archivo .txt."
-)
+DEFAULT_EDITORIAL_QA_PROMPT = DEFAULT_GUIDE_PROMPT
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROMPTS_FILE = os.path.join(BASE_DIR, "prompts.json")
@@ -522,9 +509,7 @@ def run_agent_cli(text_content: str, page_num: int, agent: str = "Antigravity", 
         )
         
         prompt_str = prompt.strip()
-        if agent == "GitHub CLI":
-            cmd = ["gh", "copilot", "explain", prompt_str]
-        elif agent == "Claude Code":
+        if agent == "Claude Code":
             cmd = ["claude", "-p", prompt_str]
         else: # Antigravity por defecto
             cmd = ["agy", "--dangerously-skip-permissions"]
@@ -548,7 +533,7 @@ def run_agent_cli(text_content: str, page_num: int, agent: str = "Antigravity", 
             response_text = result.stdout.strip()
             if not response_text:
                 err_msg = result.stderr.strip()
-                if model and "invalid model selection" in err_msg.lower() and agent not in ("GitHub CLI", "Claude Code"):
+                if model and "invalid model selection" in err_msg.lower() and agent != "Claude Code":
                     print(f"  [AVISO Pág {page_num}] Modelo CLI '{model}' no reconocido por agy. Reintentando con el modelo predeterminado...", file=sys.stderr)
                     cmd = ["agy", "--dangerously-skip-permissions", "-p", prompt_str]
                     model = ""
@@ -636,9 +621,7 @@ def run_guide_review_cli(full_text: str, guide_text: str, agent: str = "Antigrav
         )
         
         prompt_str = prompt.strip()
-        if agent == "GitHub CLI":
-            cmd = ["gh", "copilot", "explain", prompt_str]
-        elif agent == "Claude Code":
+        if agent == "Claude Code":
             cmd = ["claude", "-p", prompt_str]
         else:
             cmd = ["agy", "--dangerously-skip-permissions"]
@@ -655,7 +638,7 @@ def run_guide_review_cli(full_text: str, guide_text: str, agent: str = "Antigrav
         )
         
         revision = result.stdout.strip()
-        if not revision and model and "invalid model selection" in result.stderr.lower() and agent not in ("GitHub CLI", "Claude Code"):
+        if not revision and model and "invalid model selection" in result.stderr.lower() and agent != "Claude Code":
             print(f"  [AVISO] Modelo CLI '{model}' no reconocido por agy. Reintentando verificación de guía con modelo predeterminado...", file=sys.stderr)
             result = subprocess.run(
                 ["agy", "--dangerously-skip-permissions", "-p", prompt_str],
@@ -705,9 +688,7 @@ def run_editorial_qa_cli(full_text: str, qa_guide_text: str, agent: str = "Antig
         )
 
         prompt_str = prompt.strip()
-        if agent == "GitHub CLI":
-            cmd = ["gh", "copilot", "explain", prompt_str]
-        elif agent == "Claude Code":
+        if agent == "Claude Code":
             cmd = ["claude", "-p", prompt_str]
         else:
             cmd = ["agy", "--dangerously-skip-permissions"]
@@ -724,7 +705,7 @@ def run_editorial_qa_cli(full_text: str, qa_guide_text: str, agent: str = "Antig
         )
 
         respuesta = result.stdout.strip()
-        if not respuesta and model and "invalid model selection" in result.stderr.lower() and agent not in ("GitHub CLI", "Claude Code"):
+        if not respuesta and model and "invalid model selection" in result.stderr.lower() and agent != "Claude Code":
             print(f"  [AVISO] Modelo CLI '{model}' no reconocido por agy. Reintentando guía de preguntas con modelo predeterminado...", file=sys.stderr)
             result = subprocess.run(
                 ["agy", "--dangerously-skip-permissions", "-p", prompt_str],
@@ -1529,93 +1510,54 @@ def corregir_reporte_pdf(input_path: str, output_path: str, num_agents: int = 10
         except Exception as e:
             print(f"  [ERROR] Falló la revisión de contenido/metodología: {e}", file=sys.stderr)
 
-    if do_editorial_qa and qa_guide_path and os.path.exists(qa_guide_path):
+    # Compatibilidad retroactiva: si alguien pasa qa_guide_path por CLI/API, unificar con guide_path
+    effective_do_guide = bool((do_guide and guide_path) or (do_editorial_qa and qa_guide_path))
+    effective_guide_path = guide_path if (do_guide and guide_path) else (qa_guide_path if (do_editorial_qa and qa_guide_path) else "")
+
+    if effective_do_guide and effective_guide_path and os.path.exists(effective_guide_path):
         if stop_event and stop_event.is_set():
             return
         print(f"\n==================================================")
-        print("INICIANDO GUÍA DE PREGUNTAS Y RESPUESTAS EDITORIALES")
-        print(f"Archivo de guía: {qa_guide_path}")
+        print("INICIANDO EVALUACIÓN CON GUÍA / RÚBRICA (TXT)")
+        print(f"Archivo de guía: {effective_guide_path}")
         print("==================================================")
         try:
-            qa_guide_text = extract_text_from_any_file(qa_guide_path)
-            if not qa_guide_text:
-                print("  [AVISO] La guía de preguntas editoriales está vacía o no se pudo extraer texto.", file=sys.stderr)
+            guide_full_text = extract_text_from_any_file(effective_guide_path)
+            if not guide_full_text:
+                print("  [AVISO] La guía está vacía o no se pudo extraer texto.", file=sys.stderr)
             else:
                 agent_display = llm_config.display_name
                 if use_guide_agents:
                     from guide_orchestrator import GuideOrchestrator
+                    _, guide_prompt = load_prompts(doc_type=doc_type)
                     print(f"Ejecutando orquestador multi-agente según la guía usando {agent_display}...")
                     orchestrator = GuideOrchestrator(LLMClient(llm_config))
-                    qa_result = orchestrator.run(
+                    verificacion_guia = orchestrator.run(
                         full_text=full_text,
-                        guide_text=qa_guide_text,
-                        base_qa_prompt=load_editorial_qa_prompt(),
+                        guide_text=guide_full_text,
+                        base_qa_prompt=guide_prompt,
                         num_workers=num_agents,
                         stop_event=stop_event,
                     )
                 else:
-                    print(f"Respondiendo guía de preguntas usando {agent_display}...")
+                    print(f"Evaluando documento con guía usando {agent_display}...")
                     if mode == "api":
-                        qa_result = run_editorial_qa_api(full_text, qa_guide_text, api_llm, api_model)
+                        verificacion_guia = run_guide_review_api(full_text, guide_full_text, api_llm, api_model, doc_type=doc_type)
                     elif mode == "ollama":
-                        qa_prompt = load_editorial_qa_prompt()
-                        qa_user = (
-                            f"=== GUÍA DE PREGUNTAS / RÚBRICA EDITORIAL ===\n{qa_guide_text}\n\n"
-                            f"=== DOCUMENTO A EVALUAR ===\n{full_text}"
-                        )
-                        qa_result = LLMClient(llm_config).generate(qa_user, system_prompt=qa_prompt, temperature=0.2)
+                        _, guide_prompt = load_prompts(doc_type=doc_type)
+                        guide_user = f"=== GUÍA / RÚBRICA ===\n{guide_full_text}\n\n=== DOCUMENTO A EVALUAR ===\n{full_text}"
+                        verificacion_guia = LLMClient(llm_config).generate(guide_user, system_prompt=guide_prompt, temperature=0.2)
                     else:
-                        qa_result = run_editorial_qa_cli(full_text, qa_guide_text, agent_name, cli_model)
+                        verificacion_guia = run_guide_review_cli(full_text, guide_full_text, agent_name, cli_model, doc_type=doc_type)
 
-                if qa_result:
+                if verificacion_guia:
                     base, _ = os.path.splitext(input_path)
-                    qa_output_path = f"{base}_respuestas_editorial.txt"
-                    with open(qa_output_path, "w", encoding="utf-8") as f:
-                        f.write(qa_result)
-                    print(f"✓ Respuestas de la guía editorial guardadas exitosamente en: {qa_output_path}")
+                    guia_output_path = f"{base}_reporte_guia.txt"
+                    with open(guia_output_path, "w", encoding="utf-8") as f:
+                        f.write(verificacion_guia)
+                    print(f"✓ Reporte de guía guardado exitosamente en: {guia_output_path}")
                 else:
-                    print("  [ERROR] No se pudo obtener respuesta para la guía de preguntas editoriales.", file=sys.stderr)
-        except Exception as e:
-            print(f"Error al procesar la guía de preguntas editoriales: {e}", file=sys.stderr)
-
-    if do_guide and guide_path and os.path.exists(guide_path):
-        if stop_event and stop_event.is_set():
-            return
-        print(f"\n--- Iniciando extracción de texto de la guía: {guide_path} ---")
-        try:
-            guide_full_text = extract_text_from_any_file(guide_path)
-            
-            agent_display = llm_config.display_name
-            print(f"--- Iniciando verificación de guía usando {agent_display} ---")
-            
-            if use_guide_agents:
-                from guide_orchestrator import GuideOrchestrator
-                _, guide_prompt = load_prompts(doc_type=doc_type)
-                orchestrator = GuideOrchestrator(LLMClient(llm_config))
-                verificacion_guia = orchestrator.run(
-                    full_text=full_text,
-                    guide_text=guide_full_text,
-                    base_qa_prompt=guide_prompt,
-                    num_workers=num_agents,
-                    stop_event=stop_event,
-                )
-            elif mode == "api":
-                verificacion_guia = run_guide_review_api(full_text, guide_full_text, api_llm, api_model, doc_type=doc_type)
-            elif mode == "ollama":
-                _, guide_prompt = load_prompts(doc_type=doc_type)
-                guide_user = f"=== GUÍA / MANUAL ===\n{guide_full_text}\n\n=== DOCUMENTO A REVISAR ===\n{full_text}"
-                verificacion_guia = LLMClient(llm_config).generate(guide_user, system_prompt=guide_prompt, temperature=0.3)
-            else:
-                verificacion_guia = run_guide_review_cli(full_text, guide_full_text, agent_name, cli_model, doc_type=doc_type)
-                
-            if verificacion_guia:
-                base, _ = os.path.splitext(input_path)
-                guia_output_path = f"{base}_verificacion_guia.txt"
-                with open(guia_output_path, "w", encoding="utf-8") as f:
-                    f.write(verificacion_guia)
-                print(f"Verificación de guía guardada exitosamente en: {guia_output_path}")
-            else:
-                print("No se pudo obtener la verificación de guía.")
+                    print("  [ERROR] No se pudo obtener respuesta para la guía.", file=sys.stderr)
         except Exception as e:
             print(f"Error al procesar la guía: {e}", file=sys.stderr)
 
@@ -1717,7 +1659,7 @@ def main():
     )
     parser.add_argument(
         "--agent-cli",
-        choices=["Antigravity", "GitHub CLI", "Claude Code"],
+        choices=["Antigravity", "Claude Code"],
         default="Antigravity",
         help="CLI a utilizar para la corrección."
     )
