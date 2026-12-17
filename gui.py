@@ -112,6 +112,9 @@ class QuironGUI:
         self.profile_map = {}  # label -> abs path
         self.profile_label_var = ctk.StringVar(value="")
         self.profile_path_var = ctk.StringVar(value="")
+        self.style_map = {}  # label -> abs path
+        self.style_label_var = ctk.StringVar(value="Ninguno (predeterminado)")
+        self.style_path_var = ctk.StringVar(value="")
         self.doc_type_label_var = ctk.StringVar(value=DOC_TYPE_LABELS["estadia"])
         self.agents_var = ctk.IntVar(value=10)
         self.overwrite_var = ctk.BooleanVar(value=False)
@@ -170,6 +173,7 @@ class QuironGUI:
         self.config_data["mode"] = self.mode_var.get()
         self.config_data["doc_type"] = self.get_doc_type_key()
         self.config_data["profile_path"] = self.profile_path_var.get().strip()
+        self.config_data["style_path"] = self.style_path_var.get().strip()
         self.config_data["use_custom_author"] = self.use_custom_author_var.get()
         self.config_data["comment_author"] = self.comment_author_var.get().strip()
         self.config_data["ollama_url"] = self.ollama_url_var.get().strip()
@@ -206,6 +210,10 @@ class QuironGUI:
             saved_p = self.config_data["profile_path"]
             if os.path.exists(saved_p):
                 self._select_profile_path(saved_p)
+        if "style_path" in self.config_data and self.config_data["style_path"]:
+            saved_s = self.config_data["style_path"]
+            if os.path.exists(saved_s):
+                self._select_style_path(saved_s)
         if "use_custom_author" in self.config_data:
             self.use_custom_author_var.set(bool(self.config_data["use_custom_author"]))
         if "comment_author" in self.config_data:
@@ -330,29 +338,46 @@ class QuironGUI:
         self.profile_combo.pack(side=tk.LEFT, padx=(0, 8))
         ctk.CTkButton(profile_row, text="Cargar perfil (.docx/.md/.txt)", width=185, command=self.browse_profile).pack(side=tk.LEFT)
         self._load_builtin_profiles_into_combo()
+
+        # Estilo de escritura (.md / .txt / .docx)
+        ctk.CTkLabel(options_frame, text="Estilo de escritura:").grid(row=2, column=0, sticky=tk.W, padx=10, pady=5)
+        style_row = ctk.CTkFrame(options_frame, fg_color="transparent")
+        style_row.grid(row=2, column=1, sticky=tk.W, pady=5)
+        self.style_combo = ctk.CTkComboBox(
+            style_row,
+            variable=self.style_label_var,
+            values=[],
+            state='readonly',
+            width=230,
+            command=self.on_style_selected,
+        )
+        self.style_combo.pack(side=tk.LEFT, padx=(0, 6))
+        ctk.CTkButton(style_row, text="Crear desde ejemplos...", width=155, command=self.open_style_creator).pack(side=tk.LEFT, padx=(0, 6))
+        ctk.CTkButton(style_row, text="Cargar...", width=85, command=self.browse_style).pack(side=tk.LEFT)
+        self._load_styles_into_combo()
         
         # Tareas
-        ctk.CTkLabel(options_frame, text="Tareas:").grid(row=2, column=0, sticky=tk.W, padx=10, pady=5)
+        ctk.CTkLabel(options_frame, text="Tareas:").grid(row=3, column=0, sticky=tk.W, padx=10, pady=5)
         tasks_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
-        tasks_frame.grid(row=2, column=1, sticky=tk.W, pady=5)
+        tasks_frame.grid(row=3, column=1, sticky=tk.W, pady=5)
         ctk.CTkCheckBox(tasks_frame, text="Ortografía", variable=self.do_spelling_var).pack(side=tk.LEFT, padx=(0, 15))
         self.methodology_cb = ctk.CTkCheckBox(tasks_frame, text="Revisión de Contenido", variable=self.do_methodology_var)
         self.methodology_cb.pack(side=tk.LEFT, padx=(0, 15))
         ctk.CTkCheckBox(tasks_frame, text="Evaluar con Guía (TXT)", variable=self.do_guide_var).pack(side=tk.LEFT, padx=(0, 6))
         
         # Agentes y Modo
-        ctk.CTkLabel(options_frame, text="Modo:").grid(row=3, column=0, sticky=tk.W, padx=10, pady=5)
+        ctk.CTkLabel(options_frame, text="Modo:").grid(row=4, column=0, sticky=tk.W, padx=10, pady=5)
         mode_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
-        mode_frame.grid(row=3, column=1, sticky=tk.W, pady=5)
+        mode_frame.grid(row=4, column=1, sticky=tk.W, pady=5)
         
         ctk.CTkRadioButton(mode_frame, text="CLI Local (agy, claude)", variable=self.mode_var, value="cli", command=self.toggle_mode).pack(side=tk.LEFT, padx=(0, 10))
         ctk.CTkRadioButton(mode_frame, text="API Directa", variable=self.mode_var, value="api", command=self.toggle_mode).pack(side=tk.LEFT, padx=(0, 10))
         ctk.CTkRadioButton(mode_frame, text="Local (Ollama)", variable=self.mode_var, value="ollama", command=self.toggle_mode).pack(side=tk.LEFT, padx=(0, 10))
         
-        ctk.CTkLabel(options_frame, text="Hilos paralelos:").grid(row=4, column=0, sticky=tk.W, padx=10, pady=5)
+        ctk.CTkLabel(options_frame, text="Hilos paralelos:").grid(row=5, column=0, sticky=tk.W, padx=10, pady=5)
         
         agents_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
-        agents_frame.grid(row=4, column=1, sticky=tk.W, pady=5)
+        agents_frame.grid(row=5, column=1, sticky=tk.W, pady=5)
         self.agents_label = ctk.CTkLabel(agents_frame, text=f"{self.agents_var.get()}")
         self.agents_label.pack(side=tk.LEFT, padx=(0, 5))
         agents_slider = ctk.CTkSlider(agents_frame, from_=1, to=50, variable=self.agents_var, command=self.update_agents_label)
@@ -412,13 +437,13 @@ class QuironGUI:
         self.ollama_model_combo.grid(row=1, column=1, sticky=tk.W, padx=10)
 
         # Colocar frames dinámicos
-        self.cli_frame.grid(row=5, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
-        self.api_frame.grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
-        self.ollama_frame.grid(row=7, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+        self.cli_frame.grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+        self.api_frame.grid(row=7, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+        self.ollama_frame.grid(row=8, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
         
         # Omitir páginas iniciales
         skip_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
-        skip_frame.grid(row=8, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+        skip_frame.grid(row=9, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
         self.skip_cb = ctk.CTkCheckBox(skip_frame, text="Cortar/Omitir primeras páginas (desde la 1 hasta la:", variable=self.skip_first_pages_var, command=self.toggle_skip_pages)
         self.skip_cb.pack(side=tk.LEFT, padx=(0, 5))
         self.skip_entry = ctk.CTkEntry(skip_frame, textvariable=self.num_skip_pages_var, width=60, state='disabled')
@@ -427,7 +452,7 @@ class QuironGUI:
 
         # Autor personalizado en comentarios (quitar nombre 'Quirón')
         author_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
-        author_frame.grid(row=9, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+        author_frame.grid(row=10, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
         self.custom_author_cb = ctk.CTkCheckBox(
             author_frame,
             text="Quitar 'Quirón' en comentarios y usar autor:",
@@ -446,7 +471,7 @@ class QuironGUI:
 
         # Agentes dinámicos por guía + Sobrescribir
         extra_flags_frame = ctk.CTkFrame(options_frame, fg_color="transparent")
-        extra_flags_frame.grid(row=10, column=0, columnspan=2, sticky=tk.W, padx=10, pady=(5, 10))
+        extra_flags_frame.grid(row=11, column=0, columnspan=2, sticky=tk.W, padx=10, pady=(5, 10))
         ctk.CTkCheckBox(
             extra_flags_frame,
             text="Crear agentes especializados según la guía",
@@ -544,6 +569,182 @@ class QuironGUI:
         if file_path:
             self._select_profile_path(file_path)
 
+    def _load_styles_into_combo(self):
+        from style_manager import list_styles
+        none_label = "Ninguno (predeterminado)"
+        self.style_map = {none_label: ""}
+        labels = [none_label]
+        for label, path in list_styles():
+            self.style_map[label] = path
+            labels.append(label)
+        self.style_combo.configure(values=labels)
+        if not self.style_label_var.get() or self.style_label_var.get() not in self.style_map:
+            self.style_label_var.set(none_label)
+            self.style_path_var.set("")
+
+    def _select_style_path(self, path: str):
+        if not path:
+            self.style_label_var.set("Ninguno (predeterminado)")
+            self.style_path_var.set("")
+            return
+        abs_p = os.path.abspath(path)
+        for lbl, p in self.style_map.items():
+            if p and os.path.abspath(p) == abs_p:
+                self.style_label_var.set(lbl)
+                self.style_path_var.set(abs_p)
+                return
+        custom_lbl = f"Estilo: {os.path.basename(abs_p)}"
+        self.style_map[custom_lbl] = abs_p
+        self.style_combo.configure(values=list(self.style_map.keys()))
+        self.style_label_var.set(custom_lbl)
+        self.style_path_var.set(abs_p)
+
+    def on_style_selected(self, selected_label=None):
+        lbl = selected_label or self.style_label_var.get()
+        self.style_path_var.set(self.style_map.get(lbl, ""))
+
+    def browse_style(self):
+        file_path = filedialog.askopenfilename(
+            title="Seleccionar Archivo de Estilo de Escritura (MD, TXT o Word)",
+            filetypes=[
+                ("Estilos (MD / TXT / DOCX)", "*.md *.txt *.docx"),
+                ("Markdown", "*.md"),
+                ("Archivos de Texto", "*.txt"),
+                ("Documentos Word", "*.docx"),
+            ]
+        )
+        if file_path:
+            self._select_style_path(file_path)
+
+    def open_style_creator(self):
+        modal = ctk.CTkToplevel(self.root)
+        modal.title("Crear Estilo de Escritura desde tus Ejemplos")
+        modal.geometry("620x420")
+        modal.attributes("-topmost", True)
+
+        frame = ctk.CTkFrame(modal)
+        frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
+
+        ctk.CTkLabel(
+            frame,
+            text="Aprende tu estilo desde comentarios o dictámenes previos",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).pack(anchor=tk.W, pady=(5, 4))
+        ctk.CTkLabel(
+            frame,
+            text="Si eliges archivos .docx o .pdf que ya comentaste, Quirón extraerá automáticamente\nsus comentarios nativos. También puedes elegir .txt o .md con tus textos.",
+            justify=tk.LEFT,
+            text_color="gray70",
+        ).pack(anchor=tk.W, pady=(0, 12))
+
+        selected_files = []
+
+        name_row = ctk.CTkFrame(frame, fg_color="transparent")
+        name_row.pack(fill=tk.X, pady=4)
+        ctk.CTkLabel(name_row, text="Nombre del estilo:", width=140, anchor="w").pack(side=tk.LEFT)
+        name_var = ctk.StringVar(value="Mi Estilo")
+        ctk.CTkEntry(name_row, textvariable=name_var, width=260).pack(side=tk.LEFT, padx=5)
+
+        filter_row = ctk.CTkFrame(frame, fg_color="transparent")
+        filter_row.pack(fill=tk.X, pady=4)
+        ctk.CTkLabel(filter_row, text="Filtrar autor (opcional):", width=140, anchor="w").pack(side=tk.LEFT)
+        author_filter_var = ctk.StringVar(value="")
+        ctk.CTkEntry(
+            filter_row,
+            textvariable=author_filter_var,
+            placeholder_text="Solo comentarios de este autor en DOCX/PDF",
+            width=260,
+        ).pack(side=tk.LEFT, padx=5)
+
+        files_label = ctk.CTkLabel(frame, text="Archivos seleccionados: ninguno", justify=tk.LEFT, wraplength=540)
+        files_label.pack(anchor=tk.W, pady=(10, 6))
+
+        def pick_samples():
+            paths = filedialog.askopenfilenames(
+                title="Seleccionar archivos con tus comentarios o textos de muestra",
+                filetypes=[
+                    ("Muestras (DOCX / PDF / MD / TXT)", "*.docx *.pdf *.md *.txt"),
+                    ("Documentos Word", "*.docx"),
+                    ("Archivos PDF", "*.pdf"),
+                    ("Markdown / Texto", "*.md *.txt"),
+                ],
+                parent=modal,
+            )
+            if paths:
+                selected_files.clear()
+                selected_files.extend(paths)
+                names = ", ".join(os.path.basename(p) for p in selected_files)
+                files_label.configure(text=f"Archivos seleccionados ({len(selected_files)}): {names}")
+
+        ctk.CTkButton(frame, text="Seleccionar archivos de muestra...", command=pick_samples).pack(anchor=tk.W, pady=(0, 10))
+
+        status_label = ctk.CTkLabel(frame, text="", text_color="gray70")
+        status_label.pack(anchor=tk.W, pady=(4, 8))
+
+        btn_row = ctk.CTkFrame(frame, fg_color="transparent")
+        btn_row.pack(fill=tk.X, side=tk.BOTTOM, pady=(10, 0))
+
+        def run_generation():
+            if not selected_files:
+                messagebox.showwarning("Atención", "Selecciona al menos un archivo de muestra.", parent=modal)
+                return
+            style_name = name_var.get().strip() or "Mi Estilo"
+            author_filt = author_filter_var.get().strip()
+
+            mode = self.mode_var.get()
+            if mode == "api":
+                api_llm = self.api_llm_var.get()
+                api_key = self.api_key_var.get()
+                if not api_key:
+                    messagebox.showwarning("Atención", "Ingresa tu API Key en la ventana principal primero.", parent=modal)
+                    return
+                env_map = {"ChatGPT": "OPENAI_API_KEY", "Gemini": "GEMINI_API_KEY", "Claude": "ANTHROPIC_API_KEY", "Grok": "XAI_API_KEY"}
+                if api_llm in env_map:
+                    os.environ[env_map[api_llm]] = api_key
+
+            from llm_client import LLMConfig
+            from style_manager import generate_style_profile
+
+            cfg = LLMConfig(
+                mode=mode,
+                agent_name=self.agent_var.get(),
+                cli_model=self.cli_model_var.get(),
+                api_llm=self.api_llm_var.get(),
+                api_model=self.api_model_var.get(),
+                ollama_url=self.ollama_url_var.get().strip() or "http://localhost:11434",
+                ollama_model=self.ollama_model_var.get().strip(),
+            )
+
+            gen_btn.configure(state=tk.DISABLED)
+            status_label.configure(text=f"Analizando tu estilo con {cfg.display_name}...")
+
+            def _worker():
+                try:
+                    out_path, _ = generate_style_profile(selected_files, style_name, cfg, author_filter=author_filt)
+                    def _done():
+                        self._load_styles_into_combo()
+                        self._select_style_path(out_path)
+                        self.save_config()
+                        messagebox.showinfo(
+                            "Estilo creado",
+                            f"Tu estilo se guardó y activó correctamente en:\n{out_path}",
+                            parent=modal,
+                        )
+                        modal.destroy()
+                    self.root.after(0, _done)
+                except Exception as exc:
+                    def _err(e=exc):
+                        gen_btn.configure(state=tk.NORMAL)
+                        status_label.configure(text="")
+                        messagebox.showerror("Error", f"No se pudo generar el estilo:\n{e}", parent=modal)
+                    self.root.after(0, _err)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        gen_btn = ctk.CTkButton(btn_row, text="Generar estilo", command=run_generation, font=ctk.CTkFont(weight="bold"))
+        gen_btn.pack(side=tk.RIGHT, padx=5)
+        ctk.CTkButton(btn_row, text="Cancelar", command=modal.destroy, fg_color="gray30", hover_color="gray20").pack(side=tk.RIGHT, padx=5)
+
     def get_doc_type_key(self) -> str:
         p = self.profile_path_var.get().lower()
         if "capitulo" in p:
@@ -578,13 +779,13 @@ class QuironGUI:
         self.api_frame.grid_remove()
         self.ollama_frame.grid_remove()
         if mode == "cli":
-            self.cli_frame.grid(row=5, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+            self.cli_frame.grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
             self.terminal_button.pack(side=tk.RIGHT, padx=5)
         elif mode == "api":
-            self.api_frame.grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+            self.api_frame.grid(row=7, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
             self.terminal_button.pack_forget()
         else:
-            self.ollama_frame.grid(row=7, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
+            self.ollama_frame.grid(row=8, column=0, columnspan=2, sticky=tk.W, padx=10, pady=5)
             self.terminal_button.pack_forget()
             self.refresh_ollama_models()
 
@@ -799,7 +1000,7 @@ class QuironGUI:
                 self.progress_label.configure(text="0/0 páginas (0.0%)")
         self.root.after(0, _update)
 
-    def run_correction_thread(self, input_path, output_path, num_agents, agent_name, mode, api_llm, api_model, do_spelling, do_methodology, do_guide, guide_path, cli_model="", skip_first_pages=0, doc_type="estadia", comment_author="Quirón", ollama_url="http://localhost:11434", ollama_model="", use_guide_agents=False, profile_path=""):
+    def run_correction_thread(self, input_path, output_path, num_agents, agent_name, mode, api_llm, api_model, do_spelling, do_methodology, do_guide, guide_path, cli_model="", skip_first_pages=0, doc_type="estadia", comment_author="Quirón", ollama_url="http://localhost:11434", ollama_model="", use_guide_agents=False, profile_path="", style_path=""):
         try:
             corregir_reporte_pdf(
                 input_path,
@@ -821,6 +1022,7 @@ class QuironGUI:
                 ollama_model=ollama_model,
                 use_guide_agents=use_guide_agents,
                 profile_path=profile_path,
+                style_path=style_path,
                 stop_event=self.stop_event,
                 progress_callback=self.update_gui_progress,
             )
@@ -920,8 +1122,11 @@ class QuironGUI:
         do_guide = self.do_guide_var.get()
         doc_type = self.get_doc_type_key()
         profile_path = self.profile_path_var.get().strip()
+        style_path = self.style_path_var.get().strip()
         comment_author = self.comment_author_var.get().strip() if self.use_custom_author_var.get() else "Quirón"
         self.msg_queue.put(f"Perfil de revisión: {self.profile_label_var.get()} ({os.path.basename(profile_path) if profile_path else 'predeterminado'})\n")
+        if style_path:
+            self.msg_queue.put(f"Estilo de escritura: {self.style_label_var.get()} ({os.path.basename(style_path)})\n")
         self.msg_queue.put(f"Autor en comentarios: {comment_author if comment_author else '(sin nombre)'}\n")
         
         skip_first_pages = 0
@@ -976,6 +1181,7 @@ class QuironGUI:
                 ollama_model,
                 use_guide_agents,
                 profile_path,
+                style_path,
             ),
         )
         thread.daemon = True

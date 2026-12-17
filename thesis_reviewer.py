@@ -1511,10 +1511,12 @@ class ThesisReviewPipeline:
         llm_config: Any = None,
         profile_prompt: str = "",
         profile_name: str = "",
+        style_prompt: str = "",
     ):
         self.doc_type = "custom_profile" if profile_prompt.strip() else doc_type
         self.profile_prompt = profile_prompt.strip()
         self.profile_name = profile_name.strip() or "Revisor de Contenido"
+        self.style_prompt = style_prompt.strip()
         self.comment_author = (comment_author or "").strip()
         self.llm_config = llm_config
         self.agy_client = AgyClient(cli_command=agy_command, model=model, llm_config=llm_config)
@@ -1528,16 +1530,24 @@ class ThesisReviewPipeline:
                 reviewer_name=self.profile_name,
                 agy_client=self.agy_client,
             )
+            if self.style_prompt:
+                self.profile_agent.system_prompt = f"{self.profile_agent.system_prompt}\n\n{self.style_prompt}"
         elif doc_type == "capitulo_libro":
             self.coherence_agent = BookStructureReviewer(agy_client=self.agy_client)
             self.methodology_agent = BookContentDepthReviewer(agy_client=self.agy_client)
             self.results_agent = BookConclusionsReviewer(agy_client=self.agy_client)
             self.style_agent = BookEditorialStyleReviewer(agy_client=self.agy_client)
+            if self.style_prompt:
+                for ag in (self.coherence_agent, self.methodology_agent, self.results_agent, self.style_agent):
+                    ag.system_prompt = f"{ag.system_prompt}\n\n{self.style_prompt}"
         else:
             self.coherence_agent = CoherenceReviewer(agy_client=self.agy_client)
             self.methodology_agent = MethodologyReviewer(agy_client=self.agy_client)
             self.results_agent = ResultsReviewer(agy_client=self.agy_client)
             self.style_agent = TechnicalStyleReviewer(agy_client=self.agy_client)
+            if self.style_prompt:
+                for ag in (self.coherence_agent, self.methodology_agent, self.results_agent, self.style_agent):
+                    ag.system_prompt = f"{ag.system_prompt}\n\n{self.style_prompt}"
 
     def run(
         self,
